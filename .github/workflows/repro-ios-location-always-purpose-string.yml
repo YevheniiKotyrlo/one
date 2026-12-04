@@ -1,6 +1,8 @@
 name: repro — iOS Release of an app with location.whenInUse alone
 
 on:
+  push:
+    branches: [repro/ios-location-always-purpose-string]
   workflow_dispatch:
 
 jobs:
