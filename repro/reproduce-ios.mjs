@@ -1,7 +1,8 @@
 // Shows that an iOS Release build of an app whose native.app sets location.whenInUse alone holds CLLocationManager's
 // requestAlwaysAuthorization selector while its Info.plist has no NSLocationAlwaysAndWhenInUseUsageDescription, the
 // purpose string App Store Connect asks such a build for (ITMS-90683).
-// Needs macOS and Xcode. From the checkout: node repro/reproduce-ios.mjs
+// Needs macOS and Xcode. From the checkout: node repro/reproduce-ios.mjs [--sdk iphoneos|iphonesimulator], iphoneos
+// (a build for iOS devices, as App Store Connect gets) by default.
 // Exits 1 while the Release binary holds requestAlwaysAuthorization without that purpose string, 0 once either
 // changes, and 2 when a step fails, the build leaves One.Location out, or the built Info.plist lacks the
 // NSLocationWhenInUseUsageDescription the config sets.
@@ -18,6 +19,7 @@ export const whenInUseSelector = 'requestWhenInUseAuthorization'
 export const alwaysKey = 'NSLocationAlwaysAndWhenInUseUsageDescription'
 export const whenInUseKey = 'NSLocationWhenInUseUsageDescription'
 const purposeStringKey = /^NS\w+UsageDescription$/
+const destinations = { iphoneos: 'generic/platform=iOS', iphonesimulator: 'generic/platform=iOS Simulator' }
 const minute = 60_000
 
 class StepFailure extends Error {}
@@ -173,24 +175,26 @@ const machOFiles = (appBundle, executable) => {
 
 const reproduce = async () => {
   if (process.platform !== 'darwin') throw new StepFailure(`needs macOS with Xcode; this is ${process.platform}`)
+  const sdkOption = process.argv.indexOf('--sdk')
+  const sdk = sdkOption === -1 ? 'iphoneos' : process.argv[sdkOption + 1]
+  if (!Object.hasOwn(destinations, sdk)) throw new StepFailure(`--sdk takes ${Object.keys(destinations).join(' or ')}, not ${sdk}`)
   const xcode = (await read('xcodebuild', ['-version'])).split('\n').join(' ')
-  const sdkVersion = await read('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'])
+  const sdkVersion = await read('xcrun', ['--sdk', sdk, '--show-sdk-version'])
   const revision = await read('git', ['rev-parse', '--short=9', 'HEAD'], { cwd: checkout })
   const bunVersion = await read('bun', ['--version'])
-  const githubRun = process.env.GITHUB_RUN_ID
-    ? `; GitHub Actions ${process.env.ImageOS ?? 'runner'} image ${process.env.ImageVersion ?? 'unnamed'}, run ` +
-      `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
-    : ''
   console.log(
     `macOS ${await read('sw_vers', ['-productVersion'])} (${process.arch}, Darwin ${release()}), node ${process.versions.node}, ` +
-      `bun ${bunVersion}, one checkout at ${revision}; ${xcode}, iphoneos SDK ${sdkVersion}${githubRun}`
+      `bun ${bunVersion}, one checkout at ${revision}; ${xcode}, ${sdk} SDK ${sdkVersion}`
   )
 
   workspace = mkdtempSync(join(tmpdir(), 'one-repro-'))
   logs = process.env.REPRO_LOGS ? resolve(process.env.REPRO_LOGS) : join(workspace, 'logs')
   mkdirSync(logs, { recursive: true })
   await requiredStep('install the workspace', 'bun', ['install'], { cwd: checkout, minutes: 20 })
-  await requiredStep('build the workspace', 'bun', ['run', 'build'], { cwd: checkout, minutes: 40 })
+  await requiredStep('build one and its workspace dependencies', 'bun', ['x', 'turbo', 'run', 'build', '--filter=one...'], {
+    cwd: checkout,
+    minutes: 60,
+  })
   const app = join(workspace, 'app')
   const source = join(checkout, 'repro')
   const generated = new Set(['node_modules', 'tmp', 'android', 'ios', 'dist', '.yarn', 'yarn.lock'])
@@ -224,8 +228,8 @@ const reproduce = async () => {
 
   const derivedData = join(workspace, 'build')
   const buildArguments = [
-    '-workspace', join('ios', xcworkspace), '-scheme', scheme, '-configuration', 'Release', '-sdk', 'iphoneos',
-    '-destination', 'generic/platform=iOS', '-derivedDataPath', derivedData, 'CODE_SIGNING_ALLOWED=NO', 'build',
+    '-workspace', join('ios', xcworkspace), '-scheme', scheme, '-configuration', 'Release', '-sdk', sdk,
+    '-destination', destinations[sdk], '-derivedDataPath', derivedData, 'CODE_SIGNING_ALLOWED=NO', 'build',
   ]
   const build = await step('xcodebuild', 'xcodebuild', buildArguments, { cwd: app, env: environment, minutes: 90 })
   for (const line of build.lines.filter((text) => /^\*\* BUILD (SUCCEEDED|FAILED) \*\*$/.test(text))) console.log(`  ${line}`)
@@ -236,7 +240,7 @@ const reproduce = async () => {
   }
 
   const oneObjects = filesBelow(
-    join(derivedData, 'Build', 'Intermediates.noindex', 'Pods.build', 'Release-iphoneos', 'One.build'),
+    join(derivedData, 'Build', 'Intermediates.noindex', 'Pods.build', `Release-${sdk}`, 'One.build'),
     (name) => name.endsWith('.o')
   ).sort()
   const objectsWithAlways = []
@@ -247,7 +251,7 @@ const reproduce = async () => {
     `One's Release object files: ${oneObjects.length}; those holding the ${alwaysSelector} selector: ${objectsWithAlways.join(', ') || 'none'}`
   )
 
-  const products = join(derivedData, 'Build', 'Products', 'Release-iphoneos')
+  const products = join(derivedData, 'Build', 'Products', `Release-${sdk}`)
   const appName = readdirSync(products).find((name) => name.endsWith('.app'))
   if (!appName) throw new StepFailure(`the build left no .app in ${redact(products)}`)
   const appBundle = join(products, appName)
