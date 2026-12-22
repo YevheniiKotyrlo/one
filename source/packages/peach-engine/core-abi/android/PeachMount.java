@@ -223,12 +223,14 @@ public final class PeachMount {
   }
 
   private static final class GPUCanvasHost extends FrameLayout {
+    final PeachTextureView surface;
     private final LongSupplier core;
     private final long node;
     private PeachWorldAccessibility world;
 
-    GPUCanvasHost(Context context, LongSupplier core, long node) {
+    GPUCanvasHost(Context context, PeachTextureView surface, LongSupplier core, long node) {
       super(context);
+      this.surface = surface;
       this.core = core;
       this.node = node;
     }
@@ -713,6 +715,7 @@ public final class PeachMount {
   private final PeachEditText.EventListener containerEvents;
   private final MutableLongObjectMap<Node> nodes = new MutableLongObjectMap<>();
   private final MutableLongList staleHandles = new MutableLongList();
+  // each canvas node, true where a shader draws it
   private final LongSparseArray<Boolean> gpuCanvases = new LongSparseArray<>();
   private final LongSparseArray<Boolean> drawings = new LongSparseArray<>();
   private final LongSparseArray<JSONObject> inputProps = new LongSparseArray<>();
@@ -1101,8 +1104,9 @@ public final class PeachMount {
         if (paragraphRenderer == null) paragraphRenderer = new PeachText.ParagraphRenderer(context);
         return new Node(new PeachText.ParagraphLabel(context, paragraphRenderer), null);
       case IMAGE:
-        if (gpuCanvases.get(handle) != null) {
-          GPUCanvasHost canvas = createGPUCanvas(handle, context);
+        Boolean shader = gpuCanvases.get(handle);
+        if (shader != null) {
+          GPUCanvasHost canvas = createGPUCanvas(handle, shader, context);
           return new Node(canvas, canvas);
         }
         return new Node(new PictureView(context), null);
@@ -1481,8 +1485,8 @@ public final class PeachMount {
     }
   }
 
-  void configureGPU(long handle) {
-    putViewProperties(gpuCanvases, handle, true);
+  void configureGPU(long handle, boolean shader) {
+    putViewProperties(gpuCanvases, handle, shader);
   }
 
   void configureDrawing(long handle, boolean attach) {
@@ -1496,12 +1500,11 @@ public final class PeachMount {
     if (view instanceof PeachDrawing) ((PeachDrawing) view).pictureChanged();
   }
 
-  private GPUCanvasHost createGPUCanvas(long handle, Context context) {
+  private GPUCanvasHost createGPUCanvas(long handle, boolean shader, Context context) {
     PeachActivity activity = (PeachActivity) root.getContext();
-    GPUCanvasHost host = new GPUCanvasHost(context, () -> core, handle);
-    TextureView view = new TextureView(context);
+    PeachTextureView view = new PeachTextureView(context, shader);
+    GPUCanvasHost host = new GPUCanvasHost(context, view, () -> core, handle);
     view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-    view.setOpaque(false);
     view.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
       @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
         Surface surface = new Surface(texture);
@@ -1523,6 +1526,14 @@ public final class PeachMount {
     host.addView(view, new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     return host;
+  }
+
+  // the GPU queued a frame for the node's TextureView
+  void frameQueued(long handle) {
+    Node node = nodes.get(handle);
+    if (node == null) return;
+    if (node.drawn != null) node.drawn.frameQueued();
+    else if (node.view instanceof GPUCanvasHost) ((GPUCanvasHost) node.view).surface.frameQueued();
   }
 
   private int scrollFlags(long handle) {

@@ -236,6 +236,8 @@ struct Runtime {
   jmethodID pagerPageOffset = nullptr;
   jmethodID configureGPU = nullptr;
   jmethodID isShaderVisible = nullptr;
+  jmethodID frameQueued = nullptr;
+  jmethodID scheduleShaders = nullptr;
   jmethodID captureSkinRipple = nullptr;
   jmethodID captureElement = nullptr;
   std::unordered_map<int, JSObjectRef> elementCaptures;
@@ -347,7 +349,9 @@ struct Runtime {
   uint64_t drawnRevision = 0;
   std::vector<peach_layer_peer> drawnChanges;
   // join the shader worker before destroying the host task queue.
-  peach::android::GPU gpu;
+  peach::android::GPU gpu{[this](peach_node node) {
+    env->CallVoidMethod(activity, frameQueued, static_cast<jlong>(node));
+  }};
   struct CameraZoom { peach_value value; double applied = NAN; };
   std::unordered_map<peach_node, CameraZoom> cameraZooms;
   // each one/game world's frame, drawn on the page's device and copied into its canvas
@@ -2307,7 +2311,7 @@ JSValueRef Runtime::call(size_t count, const JSValueRef* args, JSValueRef* error
     if (peach_node_canvas_size(core, target, &width, &height) != PEACH_OK || !nativeGPU())
       return JSValueMakeNull(context);
     gpu.canvas(target);
-    if (activity) env->CallVoidMethod(activity, configureGPU, static_cast<jlong>(target));
+    if (activity) env->CallVoidMethod(activity, configureGPU, static_cast<jlong>(target), JNI_FALSE);
     return PeachWebGPUMakeHTMLCanvasContext(context,
       [this, target](uint32_t* w, uint32_t* h) {
         return peach_node_canvas_size(core, target, w, h) == PEACH_OK;
@@ -2373,7 +2377,7 @@ JSValueRef Runtime::call(size_t count, const JSValueRef* args, JSValueRef* error
         const bool mounted = ready && activity && peach_core_impl::slotOf(core, target) >= 0;
         if (mounted) {
           gpu.configure(target, std::move(source), size, content);
-          env->CallVoidMethod(activity, configureGPU, static_cast<jlong>(target));
+          env->CallVoidMethod(activity, configureGPU, static_cast<jlong>(target), JNI_TRUE);
         }
         const auto accepted = JSValueMakeBoolean(context, mounted);
         invoke(resolve, 1, &accepted);
@@ -2683,7 +2687,8 @@ JSValueRef startWorldRenderer(JSContextRef context, JSObjectRef, JSObjectRef, si
   if (!node || peach_node_canvas_size(runtime.core, node, &width, &height) != PEACH_OK)
     return peach::world::jsc::failure(context, exception, PEACH_E_STATE);
   runtime.gpu.canvas(node);
-  if (runtime.activity) runtime.env->CallVoidMethod(runtime.activity, runtime.configureGPU, static_cast<jlong>(node));
+  if (runtime.activity)
+    runtime.env->CallVoidMethod(runtime.activity, runtime.configureGPU, static_cast<jlong>(node), JNI_FALSE);
   peach::world::PlayerHost host{runtime.context,
       [](peach_node node, const wgpu::Device& device, uint32_t width, uint32_t height) {
         auto& target = runtime.worldTargets[node];
@@ -2749,8 +2754,10 @@ extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_attach(
     runtime.scheduleDisplay = env->GetMethodID(type, "scheduleDisplay", "(D)V");
     runtime.stepFrameScroll = env->GetMethodID(type, "stepFrameScroll", "()Z");
     runtime.finishDisplayFrame = env->GetMethodID(type, "finishDisplayFrame", "(D)Z");
-    runtime.configureGPU = env->GetMethodID(type, "configureGPU", "(J)V");
+    runtime.configureGPU = env->GetMethodID(type, "configureGPU", "(JZ)V");
     runtime.isShaderVisible = env->GetMethodID(type, "isShaderVisible", "(J)Z");
+    runtime.frameQueued = env->GetMethodID(type, "frameQueued", "(J)V");
+    runtime.scheduleShaders = env->GetMethodID(type, "scheduleShaders", "()V");
     runtime.captureSkinRipple = env->GetMethodID(type, "captureSkinRipple", "(Ljava/lang/String;D)V");
     runtime.captureElement = env->GetMethodID(type, "captureElement", "(IJZDDDDD)V");
     runtime.embeddedAssetURL = env->GetMethodID(type, "embeddedAssetURL", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
@@ -2848,8 +2855,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_attach(
     env->DeleteLocalRef(type);
     for (const auto& [node, options] : runtime.scrollOptions)
       runtime.publishScrollOptions(node, &options);
-    runtime.gpu.forEachCanvas([&](peach_node node) {
-      env->CallVoidMethod(activity, runtime.configureGPU, static_cast<jlong>(node));
+    runtime.gpu.forEachCanvas([&](peach_node node, bool shader) {
+      env->CallVoidMethod(activity, runtime.configureGPU, static_cast<jlong>(node), static_cast<jboolean>(shader));
     });
 #ifdef PEACH_ANDROID_DRAWING
     if (runtime.drawing)
@@ -2951,6 +2958,11 @@ extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_requestDispl
 extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_frame(
     JNIEnv* env, jobject activity, jdouble time) {
   if (env->IsSameObject(runtime.activity, activity)) host::loopFrame(runtime.loop.get(), time);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_presentShaders(
+    JNIEnv* env, jobject activity) {
+  if (env->IsSameObject(runtime.activity, activity)) runtime.gpu.presentShaders();
 }
 
 extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachCameraView_setFrameSource(
@@ -3130,6 +3142,7 @@ host::FrameResult Runtime::mountFrame(double time) {
   }, [this](peach_node shader, peach_node camera, bool shown) {
     env->CallVoidMethod(activity, showShaderEffect, jlong(shader), jlong(camera), jboolean(shown));
   }, [this] { requestFrame(host::kFramePaint); });
+  if (gpu.hasShaderFrames()) env->CallVoidMethod(activity, scheduleShaders);
   if (!pendingMeasurements.empty()) {
     if (mountedMeasurements.empty())
       env->CallVoidMethod(activity, scheduleMeasurements);

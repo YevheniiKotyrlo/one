@@ -9,7 +9,7 @@ import android.view.ViewParent;
 import android.view.accessibility.AccessibilityNodeProvider;
 import java.util.function.LongFunction;
 
-final class PeachDrawnSurface extends TextureView implements TextureView.SurfaceTextureListener {
+final class PeachDrawnSurface extends PeachTextureView implements TextureView.SurfaceTextureListener {
   private final PeachActivity activity;
   private final long core;
   private final int surface;
@@ -22,34 +22,14 @@ final class PeachDrawnSurface extends TextureView implements TextureView.Surface
 
   PeachDrawnSurface(PeachActivity activity, long core, int surface, long node,
                     LongFunction<View> realPeer) {
-    super(activity);
+    super(activity, false);
     this.activity = activity;
     this.core = core;
     this.surface = surface;
     this.node = node;
     this.realPeer = realPeer;
-    setOpaque(false);
     setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
     setSurfaceTextureListener(this);
-  }
-
-  @Override protected void onAttachedToWindow() {
-    super.onAttachedToWindow();
-    prepareSurfaceTexture();
-  }
-
-  @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-    super.onLayout(changed, left, top, right, bottom);
-    prepareSurfaceTexture();
-  }
-
-  private void prepareSurfaceTexture() {
-    final int width = getWidth(), height = getHeight();
-    if (isAvailable() || !isHardwareAccelerated() || width <= 0 || height <= 0) return;
-    SurfaceTexture texture = new SurfaceTexture(false);
-    texture.setDefaultBufferSize(width, height);
-    setSurfaceTexture(texture);
-    onSurfaceTextureSizeChanged(texture, width, height);
   }
 
   void position(int x, int y) {
