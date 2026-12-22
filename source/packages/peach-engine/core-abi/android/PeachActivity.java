@@ -510,7 +510,7 @@ public class PeachActivity extends PeachActivityBase {
   private FrameLayout skinRipple;
   private long rippleStart;
   private double rippleDuration;
-  private boolean rippleSurface;
+  private PeachTextureView rippleSurface;
   private final Handler runtimeHandler = new Handler(Looper.getMainLooper());
   private final AccessibilityManager.AccessibilityStateChangeListener accessibilityChanged =
       enabled -> requestFrame();
@@ -826,13 +826,18 @@ public class PeachActivity extends PeachActivityBase {
   private boolean finishDisplayFrame(double displayTime) {
     long time = Math.round(displayTime * 1_000_000);
     refreshDocumentSelection();
-    if (skinRipple != null && rippleSurface) {
+    if (skinRipple != null && rippleSurface != null) {
       if (rippleStart == 0) rippleStart = time;
       double elapsed = (time - rippleStart) / 1_000_000.0;
       if (!ValueAnimator.areAnimatorsEnabled() || elapsed >= rippleDuration ||
           skinRipple.getWidth() != root.getWidth() || skinRipple.getHeight() != root.getHeight() ||
           !drawSkinRipple((float) (elapsed / 1000))) clearSkinRipple();
-      else return true;
+      else {
+        rippleSurface.frameQueued();
+        // the held image covers the surface until its first frame
+        if (skinRipple.getChildCount() > 1) skinRipple.removeViewAt(1);
+        return true;
+      }
     }
     return false;
   }
@@ -841,7 +846,7 @@ public class PeachActivity extends PeachActivityBase {
     if (skinRipple == null) return;
     root.removeView(skinRipple);
     skinRipple = null;
-    rippleSurface = false;
+    rippleSurface = null;
     releaseSkinRipple();
   }
 
@@ -870,8 +875,7 @@ public class PeachActivity extends PeachActivityBase {
         FrameLayout overlay = new FrameLayout(this);
         overlay.setTranslationZ(Float.MAX_VALUE);
         overlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        TextureView gpu = new TextureView(this);
-        gpu.setOpaque(false);
+        PeachTextureView gpu = new PeachTextureView(this);
         ImageView held = new ImageView(this);
         held.setImageBitmap(image);
         held.setScaleType(ImageView.ScaleType.FIT_XY);
@@ -883,14 +887,12 @@ public class PeachActivity extends PeachActivityBase {
             Surface surface = new Surface(texture);
             setSkinRippleSurface(surface);
             surface.release();
-            rippleSurface = true;
+            rippleSurface = gpu;
             requestFrame();
           }
           @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int w, int h) {}
           @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) { return true; }
-          @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {
-            if (held.getParent() == overlay) overlay.removeView(held);
-          }
+          @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
         });
         rippleStart = 0;
         rippleDuration = duration;
@@ -1171,6 +1173,15 @@ public class PeachActivity extends PeachActivityBase {
   private void configureGPU(long node) {
     mount.configureGPU(node);
     requestFrame();
+  }
+
+  private void frameQueued(long node) {
+    mount.frameQueued(node);
+  }
+
+  // the front of the queue comes right after this vsync's traversal
+  private void scheduleShaders() {
+    runtimeHandler.postAtFrontOfQueue(this::presentShaders);
   }
 
   private boolean isShaderVisible(long node) {
@@ -2319,6 +2330,7 @@ public class PeachActivity extends PeachActivityBase {
                              boolean highContrast, String cacheDirectory);
   private native void requestDisplay();
   private native void frame(double time);
+  private native void presentShaders();
   native void updateGPUSurface(long node, Surface surface);
   private native void setDrawnWindow(long node, Surface surface, int width, int height);
   native boolean retireGPUSurface(long node, SurfaceTexture texture);
