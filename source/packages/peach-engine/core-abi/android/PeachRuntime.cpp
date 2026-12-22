@@ -236,6 +236,7 @@ struct Runtime {
   jmethodID pagerPageOffset = nullptr;
   jmethodID configureGPU = nullptr;
   jmethodID isShaderVisible = nullptr;
+  jmethodID frameQueued = nullptr;
   jmethodID captureSkinRipple = nullptr;
   jmethodID captureElement = nullptr;
   std::unordered_map<int, JSObjectRef> elementCaptures;
@@ -347,7 +348,9 @@ struct Runtime {
   uint64_t drawnRevision = 0;
   std::vector<peach_layer_peer> drawnChanges;
   // join the shader worker before destroying the host task queue.
-  peach::android::GPU gpu;
+  peach::android::GPU gpu{[this](peach_node node) {
+    env->CallVoidMethod(activity, frameQueued, static_cast<jlong>(node));
+  }};
   struct CameraZoom { peach_value value; double applied = NAN; };
   std::unordered_map<peach_node, CameraZoom> cameraZooms;
   // each one/game world's frame, drawn on the page's device and copied into its canvas
@@ -2751,6 +2754,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_attach(
     runtime.finishDisplayFrame = env->GetMethodID(type, "finishDisplayFrame", "(D)Z");
     runtime.configureGPU = env->GetMethodID(type, "configureGPU", "(J)V");
     runtime.isShaderVisible = env->GetMethodID(type, "isShaderVisible", "(J)Z");
+    runtime.frameQueued = env->GetMethodID(type, "frameQueued", "(J)V");
     runtime.captureSkinRipple = env->GetMethodID(type, "captureSkinRipple", "(Ljava/lang/String;D)V");
     runtime.captureElement = env->GetMethodID(type, "captureElement", "(IJZDDDDD)V");
     runtime.embeddedAssetURL = env->GetMethodID(type, "embeddedAssetURL", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");

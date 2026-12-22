@@ -309,7 +309,7 @@ class GPU::LayerRenderer {
   std::thread thread_;
 };
 
-GPU::GPU() = default;
+GPU::GPU(std::function<void(peach_node)> queued) : queued_(std::move(queued)) {}
 GPU::~GPU() = default;
 
 void GPU::setCacheDirectory(const char* directory) {
@@ -406,6 +406,7 @@ void GPU::presentDrawn(peach_core* core, peach_surface surface) {
     const auto target = drawable(drawnInstance_, view, drawnDevice_, view.targetWidth, view.targetHeight, false);
     if (!target || peach_gpu_content_compose(core, surface, id, target.Get()) != PEACH_OK) continue;
     view.surface.Present();
+    queued_(node);
     view.generation = generation;
   }
 }
@@ -538,6 +539,7 @@ void GPU::present(peach_node node, const wgpu::Device& device, const wgpu::Textu
   if (available) {
     view.pending = nullptr;
     view.surface.Present();
+    queued_(node);
   } else {
     view.opaque = opaque;
     view.pending = target;
@@ -697,6 +699,7 @@ bool GPU::draw(peach_core* core, double time, const std::function<bool(peach_nod
       const auto commands = encoder.Finish();
       view.surfaceDevice.GetQueue().Submit(1, &commands);
       view.surface.Present();
+      queued_(node);
       view.clear = false;
     }
     if (!view.shader || view.shader->uniforms.empty()) continue;
@@ -785,6 +788,7 @@ bool GPU::draw(peach_core* core, double time, const std::function<bool(peach_nod
     shader.dirty = false;
     shader.needsRedraw->store(false, std::memory_order_relaxed);
     layerRenderer_->submit(node, view.window, shader, wake);
+    queued_(node);
   }
   std::vector<std::shared_ptr<CameraFrame>> dropped;
   {

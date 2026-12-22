@@ -27,7 +27,8 @@ class GPU {
     std::function<void()> release;
     ~CameraFrame() { release(); }
   };
-  GPU();
+  // queued runs on the host thread as a canvas or a drawn surface is given a frame
+  explicit GPU(std::function<void(peach_node)> queued);
   ~GPU();
   void setCacheDirectory(const char* directory);
   const wgpu::Instance& instance();
@@ -122,6 +123,7 @@ class GPU {
                                 uint32_t width, uint32_t height, bool opaque);
   static wgpu::Texture drawable(const wgpu::Instance&, View&, const wgpu::Device&,
                                 uint32_t width, uint32_t height, bool opaque);
+  const std::function<void(peach_node)> queued_;
   gpu::DawnDiskCache* diskCache_ = nullptr;
   std::string cacheDirectory_;
   wgpu::Instance instance_;
