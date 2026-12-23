@@ -205,18 +205,37 @@ public final class PeachMount {
   }
 
   // a box whose border insets its padding box clips its children there, inside the outline
+  private static final class ContentClip {
+    private final View view;
+    private PeachBackground background;
+
+    ContentClip(View view) { this.view = view; }
+
+    void follow(PeachBackground next) {
+      if (background == next) return;
+      background = next;
+      view.invalidate();
+    }
+
+    // returns the canvas's state before the clip
+    int apply(Canvas canvas) {
+      int saved = canvas.save();
+      if (background == null || background.contentClip == null) return saved;
+      // the canvas has moved with the view's scroll, and the padding box has not
+      canvas.translate(view.getScrollX(), view.getScrollY());
+      canvas.clipPath(background.contentClip);
+      canvas.translate(-view.getScrollX(), -view.getScrollY());
+      return saved;
+    }
+  }
+
   private static final class Box extends FrameLayout {
-    PeachBackground clipsTo;
+    final ContentClip clip = new ContentClip(this);
 
     Box(Context context) { super(context); }
 
     @Override protected void dispatchDraw(Canvas canvas) {
-      if (clipsTo == null || clipsTo.contentClip == null) {
-        super.dispatchDraw(canvas);
-        return;
-      }
-      int saved = canvas.save();
-      canvas.clipPath(clipsTo.contentClip);
+      int saved = clip.apply(canvas);
       super.dispatchDraw(canvas);
       canvas.restoreToCount(saved);
     }
@@ -542,6 +561,7 @@ public final class PeachMount {
     PeachDrawnSurface drawn;
     int cssScroll;
     HorizontalScrollView sideways;
+    ContentClip clip;
     // the offset the core last took from this view
     int reportedX, reportedY;
 
@@ -1150,10 +1170,17 @@ public final class PeachMount {
         FrameLayout content = cssScroll != 0 ? new ScrollContent(context) : new FrameLayout(context);
         class Horizontal extends HorizontalScrollView implements ScrollIndicators {
           final PlainScrollDrag drag = new PlainScrollDrag(handle, true, cssScroll != 0);
+          final ContentClip clip = new ContentClip(this);
 
           float downX;
 
           Horizontal(Context context) { super(context); }
+
+          @Override protected void dispatchDraw(Canvas canvas) {
+            int saved = clip.apply(canvas);
+            super.dispatchDraw(canvas);
+            canvas.restoreToCount(saved);
+          }
 
           @Override public void flash() { awakenScrollBars(); }
 
@@ -1239,15 +1266,24 @@ public final class PeachMount {
           }
         }
         if (horizontal) {
-          HorizontalScrollView scroll = new Horizontal(context);
+          Horizontal scroll = new Horizontal(context);
           scroll.addView(content, new FrameLayout.LayoutParams(
               ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
-          return new Node(scroll, content);
+          Node node = new Node(scroll, content);
+          node.clip = scroll.clip;
+          return node;
         }
         class Vertical extends ScrollView implements ScrollIndicators {
           final PlainScrollDrag drag = new PlainScrollDrag(handle, false, cssScroll != 0);
+          final ContentClip clip = new ContentClip(this);
 
           Vertical(Context context) { super(context); }
+
+          @Override protected void dispatchDraw(Canvas canvas) {
+            int saved = clip.apply(canvas);
+            super.dispatchDraw(canvas);
+            canvas.restoreToCount(saved);
+          }
 
           @Override public boolean contained() { return containsScroll(handle, CSS_SCROLL_CONTAINED_Y); }
 
@@ -1329,8 +1365,9 @@ public final class PeachMount {
             scrollChanged(handle, x, y);
           }
         }
-        ScrollView scroll = new Vertical(context);
+        Vertical scroll = new Vertical(context);
         Node vertical = new Node(scroll, content);
+        vertical.clip = scroll.clip;
         FrameLayout inside = content;
         if ((cssScroll & CSS_SCROLL_BOTH) != 0) {
           // android has no view that scrolls both ways, so a sideways one fills the vertical one
@@ -1526,7 +1563,9 @@ public final class PeachMount {
           return new Node(area, area);
         }
         Box group = new Box(context);
-        return new Node(group, group);
+        Node box = new Node(group, group);
+        box.clip = group.clip;
+        return box;
     }
   }
 
@@ -2677,13 +2716,8 @@ public final class PeachMount {
       // android clips each child to its own bounds; css clips to the box, which its outline does
       node.children.setClipChildren(false);
       if (kind != SCROLL) node.children.setClipToOutline(clips);
-      if (node.children instanceof Box) {
-        PeachBackground clipsTo = clips ? node.background : null;
-        if (((Box) node.children).clipsTo != clipsTo) {
-          ((Box) node.children).clipsTo = clipsTo;
-          node.children.invalidate();
-        }
-      }
+      // a drawn scroller's surface paints its border and clips to it
+      if (node.clip != null) node.clip.follow(clips && !drawn ? node.background : null);
     }
 
     if (kind == TEXT && view instanceof PeachText.InlineLabel) {
