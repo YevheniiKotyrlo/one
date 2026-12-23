@@ -415,6 +415,7 @@ public class PeachActivity extends PeachActivityBase {
   private boolean resumed;
   private boolean inDisplayCallback;
   private volatile double displayDelay = Double.NaN;
+  private PeachWindowRate windowRate;
   private boolean reactKeyboardVisible;
   private int reactKeyboardHeight;
   private WeakReference<PeachEditText> lastKeyboardEditor = new WeakReference<>(null);
@@ -624,6 +625,7 @@ public class PeachActivity extends PeachActivityBase {
     battery = new PeachBattery(this, this::emitNativeSourceEvent);
     network = new PeachNetwork(this, this::emitNativeSourceEvent);
     display = new PeachDisplay(this, this::emitNativeSourceEvent);
+    windowRate = new PeachWindowRate(getWindow());
     share = new PeachShare(this);
     clipboard = new PeachClipboard(this, this::emitNativeSourceEvent);
     motion = new PeachMotion(sensors, this::emitNativeSourceEvent);
@@ -822,6 +824,7 @@ public class PeachActivity extends PeachActivityBase {
       frame(time / 1_000_000.0, 1000 / getDisplay().getRefreshRate());
     } finally {
       inDisplayCallback = false;
+      if (displayDelay == 0) windowRate.moved();
       postDisplay();
     }
   }
@@ -2310,6 +2313,7 @@ public class PeachActivity extends PeachActivityBase {
     network.close();
     battery.close();
     display.close();
+    windowRate.close();
     share.close();
     if (purchases != null) purchases.close();
     browser.close();
