@@ -116,10 +116,12 @@ class MainThread {
       turnAt = std::ceil(now + std::max(1.0, std::floor(react.delayToFrame())));
       return;
     }
+    // react asks after each component, and PeachBunScheduler reads the clock at every second question
+    int asked = 0;
     do {
       now += kComponent;
       left -= kComponent;
-    } while (left > 0 && !react.yield(now));
+    } while (left > 0 && !(++asked % 2 == 0 && react.yield(now)));
     react.finish(generation, left > 0 ? 3 : 1, now);
     turnAt = now;
   }
