@@ -1,36 +1,116 @@
+#include "../../source/packages/peach-engine/core-abi/linux/embed.h"
 #include "../../source/packages/peach-engine/core-abi/native/PeachHostLoop.h"
-#include "../../source/packages/peach-engine/native/frame/frame_policy.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
+#include <map>
+#include <utility>
+#include <vector>
 
 namespace {
-using peach::runtime::Scheduler;
-
 // the main thread's clock, in ms
 double now;
 peach::host::Loop* loop;
 
-bool nextFrame(double* nowSec, double* targetSec, double* intervalSec) {
-  return peach::host::loopNextFrame(loop, nowSec, targetSec, intervalSec);
-}
-
-void expect(bool holds, const char* what, double hertz, double value) {
+void expect(bool holds, const char* what, double hertz, double component, double value) {
   if (holds) return;
-  std::fprintf(stderr, "%s at %g Hz: %g\n", what, hertz, value);
+  std::fprintf(stderr, "%s at %g Hz with components of %g ms: %g\n", what, hertz, component, value);
   std::exit(1);
 }
 
-// what react renders, one of its components, and how long after its vsync a frame callback comes, in ms
-constexpr double kWork = 200, kComponent = 0.3, kDelivery = 0.3;
+JSValueRef call(JSContextRef context, JSValueRef function, std::initializer_list<JSValueRef> arguments = {}) {
+  return JSObjectCallAsFunction(context, JSValueToObject(context, function, nullptr), nullptr, arguments.size(),
+      arguments.begin(), nullptr);
+}
+
+JSValueRef property(JSContextRef context, JSValueRef object, const char* name) {
+  const auto key = JSStringCreateWithUTF8CString(name);
+  const auto value = JSObjectGetProperty(context, JSValueToObject(context, object, nullptr), key, nullptr);
+  JSStringRelease(key);
+  return value;
+}
+
+JSObjectRef function(JSContextRef context, JSObjectCallAsFunctionCallback callback, void* data = nullptr) {
+  JSClassDefinition definition = kJSClassDefinitionEmpty;
+  definition.callAsFunction = callback;
+  return JSObjectMake(context, JSClassCreate(&definition), data);
+}
+
+// bun's timers take whole milliseconds, one at least
+struct Bun {
+  struct Timer {
+    double due;
+    JSObjectRef callback;
+  };
+  JSGlobalContextRef context;
+  std::map<uint32_t, Timer> timers;
+  std::vector<JSObjectRef> microtasks;
+  uint32_t lastTimer = 0;
+
+  void runMicrotasks() {
+    for (size_t next = 0; next < microtasks.size(); next++) call(context, microtasks[next]);
+    microtasks.clear();
+  }
+};
+Bun* bun;
+
+void installBun(JSGlobalContextRef context) {
+  const auto define = [&](const char* name, JSObjectCallAsFunctionCallback callback) {
+    const auto key = JSStringCreateWithUTF8CString(name);
+    JSObjectSetProperty(context, JSContextGetGlobalObject(context), key, function(context, callback),
+        kJSPropertyAttributeNone, nullptr);
+    JSStringRelease(key);
+  };
+  define("setTimeout", [](JSContextRef context, JSObjectRef, JSObjectRef, size_t, const JSValueRef arguments[], JSValueRef*) {
+    const double delay = std::max(1.0, std::floor(JSValueToNumber(context, arguments[1], nullptr)));
+    bun->timers.emplace(++bun->lastTimer, Bun::Timer{now + delay, JSValueToObject(context, arguments[0], nullptr)});
+    return JSValueMakeNumber(context, bun->lastTimer);
+  });
+  define("clearTimeout", [](JSContextRef context, JSObjectRef, JSObjectRef, size_t, const JSValueRef arguments[], JSValueRef*) {
+    bun->timers.erase(uint32_t(JSValueToNumber(context, arguments[0], nullptr)));
+    return JSValueMakeUndefined(context);
+  });
+  define("queueMicrotask", [](JSContextRef context, JSObjectRef, JSObjectRef, size_t, const JSValueRef arguments[], JSValueRef*) {
+    bun->microtasks.push_back(JSValueToObject(context, arguments[0], nullptr));
+    return JSValueMakeUndefined(context);
+  });
+}
+}  // namespace
+
+extern "C" int bun_embed_run_entry(JSValueRef*) { return 0; }
+
+extern "C" double bun_embed_next_timeout() {
+  double next = INFINITY;
+  for (const auto& [id, timer] : bun->timers) next = std::min(next, timer.due - now);
+  return next;
+}
+
+extern "C" void bun_embed_tick() {
+  std::vector<uint32_t> due;
+  for (const auto& [id, timer] : bun->timers)
+    if (timer.due <= now) due.push_back(id);
+  for (const auto id : due) {
+    const auto timer = bun->timers.extract(id);
+    if (!timer.empty()) call(bun->context, timer.mapped().callback);
+    bun->runMicrotasks();
+  }
+  bun->runMicrotasks();
+}
+
+namespace {
+// what react renders and how long after its vsync a frame callback comes, in ms
+constexpr double kWork = 200, kDelivery = 0.3;
 
 struct Page {
   double hertz;
-  // what a frame of it takes, in ms
-  double frame = 1;
+  // what one of its components and one of its frames take, in ms
+  double component = 0.3, frame = 1;
   bool moves = true;
+  // the host tells react when the display's next frame comes
+  bool frameClock = true;
   // the display gives no frame from here on
   double displayEnds = INFINITY;
 };
@@ -40,114 +120,120 @@ struct Render {
   int missed = 0;
 };
 
-// android's main thread. a frame callback comes for the first vsync after the last one's work, and a timer on a whole
-// millisecond, one at least after it was set. what was ready first runs first
+// android's main thread: bun's wake-ups, on whole milliseconds, and the display's frames, each at the first vsync after
+// the last one's work. the one due first runs first
 class MainThread {
  public:
-  MainThread(const Scheduler& react, const Page& page) : react(react), page(page), refresh(1000 / page.hertz) {}
+  explicit MainThread(const Page& page) : page(page), refresh(1000 / page.hertz) {}
 
   Render render() {
     now = 0;
+    OpaqueJSContext engine{JSObjectMake(nullptr, nullptr, nullptr)};
+    Bun timers{&engine};
+    bun = &timers;
+    installBun(&engine);
     peach::host::LoopHost host;
     host.user = this;
     host.displayNowMs = [] { return now; };
-    host.armFrame = [](void* user, double delay) { static_cast<MainThread*>(user)->wanted = !std::isnan(delay); };
-    host.turn = [](void* user, double vsync) {
-      static_cast<MainThread*>(user)->turnsOfAFrame(vsync);
-      return false;
+    if (page.frameClock) {
+      host.schedulerSliceMs = 2;
+      host.schedulerFrameClock = [](double* nowSec, double* targetSec, double* intervalSec) {
+        return peach::host::loopNextFrame(loop, nowSec, targetSec, intervalSec);
+      };
+    }
+    host.armFrame = [](void* user, double delay) { self(user).wanted = !std::isnan(delay); };
+    host.scheduleRuntime = [](void* user, double delay) {
+      self(user).wakeAt = std::isfinite(delay) ? std::floor(now) + std::ceil(delay) : INFINITY;
     };
     host.frame = [](void* user, double) {
-      const Page& page = static_cast<MainThread*>(user)->page;
-      now += page.frame;
+      now += self(user).page.frame;
       peach::host::FrameResult result;
-      if (page.moves) result.nextDueMs = INFINITY;
+      if (self(user).page.moves) result.nextDueMs = INFINITY;
       return result;
     };
-    loop = peach::host::loopCreate(nullptr, host, {[](uint32_t) {}, [](double, double, double) -> uint64_t { return 1; },
+    loop = peach::host::loopCreate(&engine, host, {[](uint32_t) {}, [](double, double, double) -> uint64_t { return 1; },
         [](uint32_t, uint64_t, double) {}, [](uint64_t) {}, [] {}});
     peach::host::loopRequestFrame(loop, peach::host::kFrameAnimation);
-    react.schedule(3, now);
-    generation = react.arm();
+    // the page has shown frames by the time react begins
+    timers.timers.emplace(++timers.lastTimer, Bun::Timer{3 * refresh + 1, function(&engine, begin, this)});
+    peach::host::loopRuntimeTurn(loop);
     while (left > 0 && now < kWork * 100) step();
+    result.took = left > 0 ? INFINITY : now - beganAt;
     peach::host::loopDestroy(loop);
-    result.took = left > 0 ? INFINITY : now - beginsAt;
+    javascript::values.clear();
     return result;
   }
 
  private:
-  Scheduler react;
   const Page page;
   const double refresh;
   Render result;
-  // the page has shown frames by the time react begins
-  const double beginsAt = 3 * refresh + 1;
-  double left = kWork, turnAt = beginsAt, askedAt = 0, lastVsync = 0;
-  int generation = 0;
+  double left = kWork, beganAt = 0, wakeAt = INFINITY, askedAt = 0, lastVsync = 0;
   bool wanted = false;
+
+  static MainThread& self(void* user) { return *static_cast<MainThread*>(user); }
+
+  static JSValueRef scheduler(JSContextRef context, const char* method) {
+    return property(context, property(context, JSContextGetGlobalObject(context), "nativeRuntimeScheduler"), method);
+  }
+
+  static JSValueRef begin(JSContextRef context, JSObjectRef timer, JSObjectRef, size_t, const JSValueRef[], JSValueRef*) {
+    self(JSObjectGetPrivate(timer)).beganAt = now;
+    return call(context, scheduler(context, "unstable_scheduleCallback"),
+        {JSValueMakeNumber(context, 3), function(context, renderTurn, JSObjectGetPrivate(timer))});
+  }
+
+  // react asks for the time after each component
+  static JSValueRef renderTurn(JSContextRef context, JSObjectRef work, JSObjectRef, size_t, const JSValueRef[], JSValueRef*) {
+    MainThread& thread = self(JSObjectGetPrivate(work));
+    do {
+      now += thread.page.component;
+      thread.left -= thread.page.component;
+      if (thread.left <= 0) return JSValueMakeUndefined(context);
+    } while (JSValueToNumber(context, call(context, scheduler(context, "unstable_shouldYield")), nullptr) == 0);
+    return work;
+  }
 
   void step() {
     const double vsync = (std::floor(askedAt / refresh) + 1) * refresh;
-    const double callbackAt = wanted && vsync < page.displayEnds ? vsync + kDelivery : INFINITY;
-    if (turnAt < callbackAt) {
-      now = std::max(now, turnAt);
-      turn();
-      return;
+    const double signal = wanted && vsync < page.displayEnds ? vsync + kDelivery : INFINITY;
+    now = std::max(now, std::min(wakeAt, signal));
+    if (signal <= now && std::floor(vsync) < wakeAt) {
+      result.late = std::max(result.late, now - signal);
+      result.missed += int(std::round((vsync - lastVsync) / refresh)) - 1;
+      lastVsync = vsync;
+      peach::host::loopFrame(loop, std::max(vsync, std::floor(now / refresh) * refresh), refresh);
+      askedAt = now;
+    } else {
+      wakeAt = INFINITY;
+      peach::host::loopRuntimeTurn(loop);
     }
-    result.late = std::max(result.late, now - callbackAt);
-    result.missed += int(std::round((vsync - lastVsync) / refresh)) - 1;
-    now = std::max(now, callbackAt);
-    lastVsync = vsync;
-    peach::host::loopFrame(loop, vsync, refresh);
-    askedAt = now;
-  }
-
-  // a timer that is due, then what it left ready
-  void turnsOfAFrame(double vsync) {
-    double at, target = 0, interval;
-    const bool given = nextFrame(&at, &target, &interval);
-    const double away = target * 1000 - vsync;
-    expect(now >= vsync + refresh || (given && std::abs(away - refresh) < 1e-6),
-        "within a frame the next one is not a refresh away, in ms,", page.hertz, away);
-    for (int turns = 0; turns < 2 && left > 0 && turnAt <= now; turns++) turn();
-  }
-
-  void turn() {
-    if (react.begin(generation, now, true) == -2) {
-      turnAt = std::ceil(now + std::max(1.0, std::floor(react.delayToFrame())));
-      return;
-    }
-    // react asks after each component, and PeachBunScheduler reads the clock at every second question
-    int asked = 0;
-    do {
-      now += kComponent;
-      left -= kComponent;
-    } while (left > 0 && !(++asked % 2 == 0 && react.yield(now)));
-    react.finish(generation, left > 0 ? 3 : 1, now);
-    turnAt = now;
   }
 };
 
-Render render(const Scheduler& react, const Page& page) { return MainThread(react, page).render(); }
-}
+Render render(const Page& page) { return MainThread(page).render(); }
+}  // namespace
 
 int main() {
-  const Scheduler react(2, nextFrame);
-  for (const double hertz : {24, 48, 60, 90, 120, 144, 165, 240}) {
-    const auto moving = render(react, {hertz});
-    expect(moving.late == 0, "a frame callback waits for react, in ms,", hertz, moving.late);
-    expect(moving.missed == 0, "vsyncs without a frame while react renders", hertz, moving.missed);
-    expect(moving.took < kWork * 3, "react renders 200 ms beside an animation, in ms,", hertz, moving.took);
-    const auto still = render(react, {.hertz = hertz, .moves = false});
-    expect(still.took < kWork + 1, "react renders 200 ms on a page that stands still, in ms,", hertz, still.took);
-    const auto unseen = render(react, {.hertz = hertz, .displayEnds = 3000 / hertz});
-    expect(unseen.took < kWork * 3, "react renders 200 ms with the display off, in ms,", hertz, unseen.took);
-    // the turns of a host that gives react no display to go by
-    const auto blind = render(Scheduler(), {hertz});
-    expect(blind.late > 5, "no frame callback waits for a turn of 16 ms, in ms,", hertz, blind.late);
+  // a turn leaves the last 1.5 ms before a frame free, so no component shorter than that holds one up
+  for (const double component : {0.3, 1.4}) {
+    for (const double hertz : {24, 48, 60, 90, 120, 144, 165, 240}) {
+      const auto check = [&](bool holds, const char* what, double value) { expect(holds, what, hertz, component, value); };
+      const auto moving = render({.hertz = hertz, .component = component});
+      check(moving.late == 0, "a frame callback waits for react, in ms,", moving.late);
+      check(moving.missed == 0, "vsyncs without a frame while react renders", moving.missed);
+      check(moving.took < kWork * 3, "react renders 200 ms beside an animation, in ms,", moving.took);
+      const auto still = render({.hertz = hertz, .component = component, .moves = false});
+      check(still.took < kWork + 2 * component, "react renders 200 ms on a page that stands still, in ms,", still.took);
+      const auto unseen = render({.hertz = hertz, .component = component, .displayEnds = 3000 / hertz});
+      check(unseen.took < kWork * 3, "react renders 200 ms with the display off, in ms,", unseen.took);
+      const auto blind = render({.hertz = hertz, .component = component, .frameClock = false});
+      check(blind.late > 5, "no frame callback waits for a turn of 16 ms, in ms,", blind.late);
+    }
+    // a frame of this page outlasts the refresh, and the next one comes at the vsync after
+    const auto heavy = render({.hertz = 120, .component = component, .frame = 9});
+    expect(heavy.late == 0, "a frame callback of a heavy page waits for react, in ms,", 120, component, heavy.late);
+    expect(heavy.took < kWork * 3.5, "react renders 200 ms on a heavy page, in ms,", 120, component, heavy.took);
   }
-  // a frame of this page outlasts the refresh, and the next one comes at the vsync after
-  const auto heavy = render(react, {.hertz = 120, .frame = 9});
-  expect(heavy.late == 0, "a frame callback of a heavy page waits for react, in ms,", 120, heavy.late);
-  expect(heavy.took < kWork * 3.5, "react renders 200 ms on a heavy page, in ms,", 120, heavy.took);
   std::puts("react renders between the display's frames, whatever its rate");
 }

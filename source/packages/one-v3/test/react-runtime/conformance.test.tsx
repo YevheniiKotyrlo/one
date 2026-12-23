@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from 'bun:test'
+import { expect, mock, spyOn, test } from 'bun:test'
 import {
   Activity,
   Component,
@@ -41,6 +41,7 @@ import {
 import { summarizeComponentRenders } from '../../src/platform/profiler/reactCommits'
 import { createRenderer, startListPreparation } from '../../src/react-runtime/reconciler'
 import { runWithInput } from '../../src/react-runtime/renderDiagnostics'
+import { runtimeScheduler } from '../../src/react-runtime/scheduler'
 import { counterChain, list, sparseCounter } from './fixtures'
 import { memoryContainer, memoryHost, textContent } from './memory'
 import { createOneRoot } from './one'
@@ -1302,6 +1303,109 @@ test('One yields between pending passive effects before rendering a transition',
   expect(slices).toHaveLength(0)
   root.flush(() => root.render(null))
 })
+
+// each host gives a turn its first milliseconds and counts how often it is asked for the time
+const clocks = {
+  native(time: () => number) {
+    const work: Work[] = []
+    let reads = 0
+    let ends = 0
+    const scheduler = runtimeScheduler({
+      unstable_NormalPriority: 3,
+      unstable_scheduleCallback: (_priority: number, next: Work) => {
+        work.push(next)
+        return {}
+      },
+      unstable_cancelCallback() {},
+      unstable_shouldYield() {
+        reads++
+        return time() >= ends
+      },
+    })
+    return {
+      scheduler,
+      milliseconds: 2,
+      reads: () => reads,
+      turn() {
+        ends = time() + 2
+        const rest = work.shift()!(false)
+        if (rest) work.unshift(rest)
+      },
+      pending: () => work.length > 0,
+    }
+  },
+  browser(time: () => number) {
+    let reads = 0
+    const turns: (() => void)[] = []
+    spyOn(performance, 'now').mockImplementation(() => {
+      reads++
+      return time()
+    })
+    return {
+      scheduler: runtimeScheduler(null, (flush) => turns.push(flush)),
+      milliseconds: 4,
+      reads: () => reads,
+      turn: () => turns.shift()!(),
+      pending: () => turns.length > 0,
+    }
+  },
+}
+
+for (const [host, clock] of Object.entries(clocks)) {
+  test(`One ends a turn at the first component or effect past its time on a ${host} host`, () => {
+    let time = 0
+    const { scheduler, milliseconds, turn, pending } = clock(() => time)
+    const root = createOneRoot(memoryContainer(), scheduler)
+    const costs = 0.3
+    function Row({ round }: { round: number }) {
+      time += costs
+      useEffect(() => {
+        time += costs
+      }, [round])
+      return null
+    }
+    let advance = () => {}
+    function Scene() {
+      const [round, setRound] = useState(0)
+      advance = () => setRound(round + 1)
+      return Array.from({ length: 40 }, (_, key) => <Row key={key} round={round} />)
+    }
+    const longest = () => {
+      let turns = 0
+      let most = 0
+      while (pending()) {
+        const start = time
+        turn()
+        turns++
+        most = Math.max(most, time - start)
+      }
+      expect(turns).toBeGreaterThan(2)
+      return most
+    }
+    try {
+      root.flush(() => root.render(<Scene />))
+      expect(longest()).toBeLessThan(milliseconds + costs)
+      startTransition(advance)
+      expect(longest()).toBeLessThan(milliseconds + costs)
+    } finally {
+      mock.restore()
+    }
+  })
+
+  test(`One's own work shares its reads of the clock on a ${host} host`, () => {
+    const { scheduler, reads, turn, pending } = clock(() => 0)
+    const root = createOneRoot(memoryContainer(), scheduler)
+    try {
+      root.flush(() => root.render(null))
+      startTransition(() => root.render(list(800)))
+      const before = reads()
+      while (pending()) turn()
+      expect(reads() - before).toBeLessThan(800 / 4)
+    } finally {
+      mock.restore()
+    }
+  })
+}
 
 test('One restarts a pass when a child render changes an external store', () => {
   const container = memoryContainer()

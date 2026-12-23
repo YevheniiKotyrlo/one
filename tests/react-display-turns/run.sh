@@ -14,5 +14,5 @@ for host in android/PeachRuntime.cpp ios/PeachReactViewController.mm macos/host.
   fi
 done
 
-"${CXX:-c++}" -std=c++20 -DPEACH_HOST_NO_JS -I "$tests" -o "$work/turns" "$tests/TurnsCheck.cpp" "$hosts/native/PeachHostLoop.cpp"
+"${CXX:-c++}" -std=c++20 -I "$tests" -I "$hosts/linux" -o "$work/turns" "$tests/TurnsCheck.cpp" "$hosts/native/PeachHostLoop.cpp"
 "$work/turns"

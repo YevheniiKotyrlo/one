@@ -43,7 +43,8 @@ export function runtimeScheduler(
         return () => native.unstable_cancelCallback(task)
       },
       // react asks after every unit of work; a host call each time costs more than the work.
-      shouldYield: () => (++nativeYieldChecks & 7) === 0 && native.unstable_shouldYield(),
+      shouldYield: (ranAppCode) =>
+        (ranAppCode || (++nativeYieldChecks & 7) === 0) && native.unstable_shouldYield(),
     }
   }
 
@@ -143,8 +144,9 @@ export function runtimeScheduler(
         task.work = undefined
       }
     },
-    shouldYield: () =>
-      (++yieldChecks & 15) === 0 && performance.now() >= Math.min(deadline, frameEnd),
+    shouldYield: (ranAppCode) =>
+      (ranAppCode || (++yieldChecks & 15) === 0) &&
+      performance.now() >= Math.min(deadline, frameEnd),
   }
 }
 
