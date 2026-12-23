@@ -614,7 +614,7 @@ public class PeachActivity extends PeachActivityBase {
   }
   private boolean started;
   private final PeachFrameLoop frames = new PeachFrameLoop(
-      time -> { if (attached) frame(time / 1_000_000.0, displayRefreshMs()); },
+      (vsync, shown) -> { if (attached) frame(vsync, displayRefreshMs(), shown); },
       () -> windowRate().moved());
 
   @SuppressWarnings("deprecation")
@@ -2455,7 +2455,7 @@ public class PeachActivity extends PeachActivityBase {
                              boolean resumed, boolean focused, boolean reducedMotion,
                              boolean highContrast, String cacheDirectory);
   private native void requestDisplay();
-  private native void frame(double time, double refresh);
+  private native void frame(double time, double refresh, double shown);
   private native void trimMemory(boolean full);
   private native void prepareDrawnSurface();
   private native void presentShaders();

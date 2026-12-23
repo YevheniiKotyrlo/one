@@ -3253,6 +3253,7 @@ size_t peach_core_impl::drainSurfaceEvents(peach_core* core, peach_surface id, p
 peach_status peach_core_impl::advance(peach_core* core, double time) {
   if (core->active->transaction || slotOf(core, core->active->root) < 0) return PEACH_E_STATE;
   core->active->time = time;
+  const double motion = motionTime(core, time);
   settleLayout(core);
 #ifndef PEACH_NO_CSS_CASCADE
   const auto owner = core->active->cssPressOwner;
@@ -3263,15 +3264,15 @@ peach_status peach_core_impl::advance(peach_core* core, double time) {
     return true;
   });
   if (releaseHighlight) peach_mount_input_highlight(core, core->active->surface, owner, false);
-  if (cssStyleFrame(core, time)) {
+  if (cssStyleFrame(core, motion)) {
     applyLayout(core);
     relayout(core);
   }
 #endif
-  auto status = valuesFrame(core, time);
+  auto status = valuesFrame(core, motion);
   if (status == PEACH_OK) status = core->active->input->frame(time);
   if (status == PEACH_OK && time >= core->active->cssWheelDeadline) cssSettleWheels(core, time);
-  if (status == PEACH_OK) status = valuesFrame(core, time, true);
+  if (status == PEACH_OK) status = valuesFrame(core, motion, true);
   if (status != PEACH_OK) return status;
   textSelectionFrame(core, time);
   refreshCssTextPaint(core);
@@ -4144,7 +4145,7 @@ class ClosureCssHost final : public ClosureDomHost<CssHost> {
   }
   double now() const override {
     const auto& services = core_->services;
-    return services.now_ms ? services.now_ms(services.user) : core_->active->time;
+    return motionTime(core_, services.now_ms ? services.now_ms(services.user) : core_->active->time);
   }
   void finishRestyle(bool layout, bool transform) override {
     for (const auto& entry : core_->active->selection.ranges) queueCssTextPaint(core_, entry.first, CssTextPaint::Face);
