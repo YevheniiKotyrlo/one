@@ -64,6 +64,7 @@
 #include <android/log.h>
 #include <android/looper.h>
 #include <android/native_window_jni.h>
+#include <android/trace.h>
 #include <jni.h>
 #include <time.h>
 #include <algorithm>
@@ -3241,6 +3242,8 @@ host::FrameResult Runtime::mountFrame(double time) {
   }
   if (gpuAPI) PeachWebGPUPresentLayerFrames(context);
   const double motion = host::loopMotionTime(loop.get(), time);
+  // how far motion is from the vsync's clock, in microseconds
+  ATrace_setCounter("motion", int64_t((motion - time) * 1000));
   const bool shaderAnimating = gpu.draw(core, motion, [this](peach_node node) {
     return env->CallBooleanMethod(activity, isShaderVisible, static_cast<jlong>(node))
         == JNI_TRUE;
