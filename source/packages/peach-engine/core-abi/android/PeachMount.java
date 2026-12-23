@@ -225,12 +225,14 @@ public final class PeachMount {
   }
 
   private static final class GPUCanvasHost extends FrameLayout {
+    final PeachTextureView surface;
     private final LongSupplier core;
     private final long node;
     private PeachWorldAccessibility world;
 
-    GPUCanvasHost(Context context, LongSupplier core, long node) {
+    GPUCanvasHost(Context context, PeachTextureView surface, LongSupplier core, long node) {
       super(context);
+      this.surface = surface;
       this.core = core;
       this.node = node;
     }
@@ -1517,10 +1519,9 @@ public final class PeachMount {
 
   private GPUCanvasHost createGPUCanvas(long handle, Context context) {
     PeachActivity activity = (PeachActivity) root.getContext();
-    GPUCanvasHost host = new GPUCanvasHost(context, () -> core, handle);
-    TextureView view = new TextureView(context);
+    PeachTextureView view = new PeachTextureView(context);
+    GPUCanvasHost host = new GPUCanvasHost(context, view, () -> core, handle);
     view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-    view.setOpaque(false);
     view.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
       @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
         Surface surface = new Surface(texture);
@@ -1542,6 +1543,14 @@ public final class PeachMount {
     host.addView(view, new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     return host;
+  }
+
+  // the view the GPU draws the node into
+  PeachTextureView drawnView(long handle) {
+    Node node = nodes.get(handle);
+    if (node == null) return null;
+    if (node.drawn != null) return node.drawn;
+    return node.view instanceof GPUCanvasHost ? ((GPUCanvasHost) node.view).surface : null;
   }
 
   private int scrollFlags(long handle) {
