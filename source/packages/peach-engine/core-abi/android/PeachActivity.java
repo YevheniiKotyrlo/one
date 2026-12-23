@@ -44,7 +44,6 @@ import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.util.TypedValue;
 import android.view.ActionMode;
-import android.view.Choreographer;
 import android.view.Surface;
 import android.view.ContextThemeWrapper;
 import android.view.InputDevice;
@@ -413,8 +412,6 @@ public class PeachActivity extends PeachActivityBase {
   private AccessibilityManager accessibility;
   private boolean attached;
   private boolean resumed;
-  private boolean inDisplayCallback;
-  private volatile double displayDelay = Double.NaN;
   private boolean reactKeyboardVisible;
   private int reactKeyboardHeight;
   private WeakReference<PeachEditText> lastKeyboardEditor = new WeakReference<>(null);
@@ -508,7 +505,7 @@ public class PeachActivity extends PeachActivityBase {
   private PeachWebView webFileOwner;
   private ValueCallback<Uri[]> webFileResult;
   private final PeachMenu menu = new PeachMenu();
-  private final Choreographer.FrameCallback render = this::renderFrame;
+  private final PeachFrameLoop frames = new PeachFrameLoop(time -> frame(time / 1_000_000.0));
   private int skinSwap;
   private FrameLayout skinRipple;
   private long rippleStart;
@@ -715,11 +712,13 @@ public class PeachActivity extends PeachActivityBase {
 
   @Override protected void onStart() {
     super.onStart();
+    frames.setVisible(true);
     screenCapture.setStarted(true);
   }
 
   @Override protected void onStop() {
     screenCapture.setStarted(false);
+    frames.setVisible(false);
     super.onStop();
   }
 
@@ -773,10 +772,7 @@ public class PeachActivity extends PeachActivityBase {
            reducedMotion, highContrast, getCacheDir().getAbsolutePath());
     boolean firstAttach = !attached;
     attached = true;
-    if (firstAttach) {
-      displayDelay = 0;
-      postDisplay();
-    }
+    if (firstAttach) frames.schedule(0);
     requestFrame();
   }
 
@@ -784,23 +780,7 @@ public class PeachActivity extends PeachActivityBase {
     if (attached) requestDisplay();
   }
 
-  private void scheduleDisplay(double delay) {
-    displayDelay = delay;
-    if (Looper.myLooper() == Looper.getMainLooper()) applyDisplaySchedule();
-    else runtimeHandler.post(this::applyDisplaySchedule);
-  }
-
-  private void applyDisplaySchedule() {
-    if (!inDisplayCallback && attached) {
-      Choreographer.getInstance().removeFrameCallback(render);
-      postDisplay();
-    }
-  }
-
-  private void postDisplay() {
-    if (attached && !Double.isNaN(displayDelay))
-      Choreographer.getInstance().postFrameCallbackDelayed(render, (long) Math.ceil(displayDelay));
-  }
+  private void scheduleDisplay(double delay) { frames.schedule(delay); }
 
   protected final boolean hasAttachedRuntime() { return attached; }
 
@@ -813,17 +793,6 @@ public class PeachActivity extends PeachActivityBase {
     if (!attached) return;
     reportAccessibilityState(event, enabled);
     requestFrame();
-  }
-
-  private void renderFrame(long time) {
-    if (!attached) return;
-    inDisplayCallback = true;
-    try {
-      frame(time / 1_000_000.0);
-    } finally {
-      inDisplayCallback = false;
-      postDisplay();
-    }
   }
 
   private boolean stepFrameScroll() {
@@ -2336,7 +2305,6 @@ public class PeachActivity extends PeachActivityBase {
     finishAllHeldScrolls();
     if (attached) detach();
     attached = false;
-    Choreographer.getInstance().removeFrameCallback(render);
     runtimeHandler.removeCallbacksAndMessages(null);
     mount.releasePublished();
     super.onDestroy();
