@@ -30,6 +30,7 @@ public class View {
   protected void onAttachedToWindow() {}
   protected void onDetachedFromWindow() {}
   protected void onLayout(boolean changed, int left, int top, int right, int bottom) {}
+  protected void onWindowVisibilityChanged(int visibility) {}
   protected void draw() {}
 
   void attach(Window next) {
