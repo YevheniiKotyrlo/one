@@ -868,7 +868,8 @@ double sampleCurveLeaf(int kind, const double* p, double epochMs, bool* settled)
   *settled = false;
   const double span = p[3] - p[2];
   if (span == 0.0) return p[1];
-  const double progressed = (elapsed / p[4]) * span;
+  // before its start a loop stands at its first value, not at the end of the round before
+  const double progressed = (std::max(0.0, elapsed) / p[4]) * span;
   const double wrapped = std::fmod(p[1] + progressed - p[2], span);
   return p[2] + (wrapped < 0.0 ? wrapped + span : wrapped);
 }

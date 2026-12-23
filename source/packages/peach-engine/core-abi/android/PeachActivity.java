@@ -44,7 +44,6 @@ import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.util.TypedValue;
 import android.view.ActionMode;
-import android.view.Choreographer;
 import android.view.Surface;
 import android.view.ContextThemeWrapper;
 import android.view.InputDevice;
@@ -511,7 +510,7 @@ public class PeachActivity extends PeachActivityBase {
   private PeachWebView webFileOwner;
   private ValueCallback<Uri[]> webFileResult;
   private final PeachMenu menu = new PeachMenu();
-  private final Choreographer.FrameCallback render = this::renderFrame;
+  private final PeachDisplayLink displayLink = new PeachDisplayLink(this::renderFrame);
   private int skinSwap;
   private FrameLayout skinRipple;
   private long rippleStart;
@@ -796,14 +795,13 @@ public class PeachActivity extends PeachActivityBase {
 
   private void applyDisplaySchedule() {
     if (!inDisplayCallback && attached) {
-      Choreographer.getInstance().removeFrameCallback(render);
+      displayLink.cancel();
       postDisplay();
     }
   }
 
   private void postDisplay() {
-    if (attached && !Double.isNaN(displayDelay))
-      Choreographer.getInstance().postFrameCallbackDelayed(render, (long) Math.ceil(displayDelay));
+    if (attached && !Double.isNaN(displayDelay)) displayLink.schedule(displayDelay);
   }
 
   protected final boolean hasAttachedRuntime() { return attached; }
@@ -819,11 +817,11 @@ public class PeachActivity extends PeachActivityBase {
     requestFrame();
   }
 
-  private void renderFrame(long time) {
+  private void renderFrame(double time, double shown) {
     if (!attached) return;
     inDisplayCallback = true;
     try {
-      frame(time / 1_000_000.0, 1000 / getDisplay().getRefreshRate());
+      frame(time, 1000 / getDisplay().getRefreshRate(), shown);
     } finally {
       inDisplayCallback = false;
       moving = displayDelay == 0;
@@ -2342,7 +2340,7 @@ public class PeachActivity extends PeachActivityBase {
     finishAllHeldScrolls();
     if (attached) detach();
     attached = false;
-    Choreographer.getInstance().removeFrameCallback(render);
+    displayLink.cancel();
     if (windowRate != null) windowRate.close();
     runtimeHandler.removeCallbacksAndMessages(null);
     mount.releasePublished();
@@ -2355,7 +2353,7 @@ public class PeachActivity extends PeachActivityBase {
                              boolean resumed, boolean focused, boolean reducedMotion,
                              boolean highContrast, String cacheDirectory);
   private native void requestDisplay();
-  private native void frame(double time, double refresh);
+  private native void frame(double time, double refresh, double shown);
   private native void presentShaders();
   native void updateGPUSurface(long node, Surface surface);
   private native void setDrawnWindow(long node, Surface surface, int width, int height);
