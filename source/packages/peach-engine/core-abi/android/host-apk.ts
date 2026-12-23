@@ -147,6 +147,7 @@ export function androidHostJavaSources({
       ? ['PeachReactActivity.java', 'PeachReactProps.java', 'PeachReactViews.java']
       : []),
     'PeachMount.java',
+    'PeachScrollContent.java',
     'PeachJava.java',
     'PeachSubclass.java',
     'PeachEdgeFade.java',
