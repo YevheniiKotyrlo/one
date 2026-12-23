@@ -83,6 +83,7 @@ class Loop {
   double fixedNowMs = 0;
   double fixedStartMs = 0;
   double lastDisplayMs = NAN;
+  double lastFrameEndMs = NAN;
   // the display link's own refresh period when the host reports one
   double displayIntervalMs = NAN;
 #if !PEACH_HOST_NO_JS
@@ -663,6 +664,21 @@ bool loopAnimating(Loop* loop) {
   return loop->frameDelay == 0;
 }
 
+bool loopNextFrame(Loop* loop, double* nowSec, double* targetSec, double* intervalSec) {
+  const double interval = loop->displayIntervalMs;
+  if (!(interval > 0) || !loopAnimating(loop)) return false;
+  const double now = loop->host.displayNowMs();
+  // the display gives the next frame at the first refresh after the last one's work
+  const double refreshes = std::max(1.0, std::ceil((loop->lastFrameEndMs - loop->lastDisplayMs) / interval));
+  double next = loop->lastDisplayMs + refreshes * interval;
+  // a late frame still comes within a refresh, or the display gives none
+  if (next <= now && now < next + interval) next = now + 1;
+  *nowSec = now / 1000;
+  *targetSec = next / 1000;
+  *intervalSec = interval / 1000;
+  return true;
+}
+
 void loopRequestFrame(Loop* loop, uint32_t reason) {
   {
     const std::lock_guard lock(loop->requestersMutex);
@@ -812,6 +828,7 @@ void loopFrame(Loop* loop, double displayTimeMs, double refreshIntervalMs) {
   loop->arm(loop->reasons.load() ? 0 : delay);
   // a request racing the idle or deadline decision keeps its immediate frame
   if (loop->reasons.load()) loop->arm();
+  if (loop->host.displayNowMs) loop->lastFrameEndMs = loop->host.displayNowMs();
 }
 
 }  // namespace peach::host

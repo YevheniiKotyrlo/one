@@ -112,6 +112,9 @@ AppPhase loopAppPhase(const Loop* loop);
 // true while the next display tick has work: a frame request, an app frame callback or a frame
 // due every tick. a parked loop or one waiting only on a later timer is still. app thread
 bool loopAnimating(Loop* loop);
+// a schedulerFrameClock for a host that gives loopFrame its display's refresh interval: the time of the next frame,
+// a moment from now while it is late. false while none is wanted. app thread
+bool loopNextFrame(Loop* loop, double* nowSec, double* targetSec, double* intervalSec);
 
 // the display link may supply its refresh interval, which remains valid across missed ticks
 void loopFrame(Loop* loop, double displayTimeMs, double refreshIntervalMs = 0);
