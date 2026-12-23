@@ -60,8 +60,7 @@ class GPU {
             const std::function<void(peach_node, peach_node, bool)>& showEffect,
             const std::function<void()>& wake);
   bool hasShaderFrames() const;
-  // hands the shader worker the frames draw() left. before the window draws, a frame it queues could
-  // replace the one that draw was to take
+  // lets the shader worker queue the frames draw() handed it, once the window has drawn
   void presentShaders();
   bool skinRipple(const char* source, const void* pixels, uint32_t width, uint32_t height, uint32_t stride);
   void rippleWindow(ANativeWindow* window);
@@ -101,8 +100,6 @@ class GPU {
     std::vector<Binding> bindings;
     std::shared_ptr<std::atomic_bool> needsRedraw = std::make_shared<std::atomic_bool>(false);
     std::shared_ptr<std::atomic_bool> presented = std::make_shared<std::atomic_bool>(false);
-    // the worker was given a frame, or queued one, since the view was last told
-    std::shared_ptr<std::atomic_bool> queued = std::make_shared<std::atomic_bool>(false);
     std::shared_ptr<CameraFrame> cameraFrame;
     peach_node content = PEACH_NODE_NONE, source = PEACH_NODE_NONE, veiled = PEACH_NODE_NONE;
     uint64_t activeValue = 0;
