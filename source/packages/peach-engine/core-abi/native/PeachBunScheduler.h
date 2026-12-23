@@ -86,6 +86,11 @@ class BunScheduler : public std::enable_shared_from_this<BunScheduler> {
   }
 
   bool hasReady() const { return !disposed && readyGeneration >= 0; }
+  bool continues() { return policy.continues(); }
+  // the frame a turn was put off for is out
+  void resume() {
+    if (deferred) post(deferredGeneration);
+  }
 
   bool drainReady() {
     if (!hasReady()) return false;
@@ -129,8 +134,6 @@ class BunScheduler : public std::enable_shared_from_this<BunScheduler> {
   int readyGeneration = -1;
   bool fixedTimers = false;
   unsigned depth = 0;
-  unsigned yieldChecks = 0;
-  bool queueChanged = false;
   bool yielded = false;
   bool disposed = false;
 
@@ -241,17 +244,12 @@ class BunScheduler : public std::enable_shared_from_this<BunScheduler> {
     const auto id = policy.schedule(priority, now());
     JSValueProtect(context, callback);
     callbacks.emplace(id, callback);
-    queueChanged = true;
     post(priority <= 2 && deferred ? deferredGeneration : policy.arm());
     return id;
   }
   bool shouldYield() {
     if (!depth) return policy.yield(now());
-    if (yielded) return true;
-    // react asks at every fiber; read the clock immediately after new work arrives.
-    if (!queueChanged && (++yieldChecks & 1) != 0) return false;
-    queueChanged = false;
-    return yielded = policy.yield(now());
+    return yielded = yielded || policy.yield(now());
   }
   bool run(int generation, double sliceStart) {
     const auto id = policy.begin(generation, sliceStart, true);
@@ -266,8 +264,6 @@ class BunScheduler : public std::enable_shared_from_this<BunScheduler> {
       auto callback = task.mapped();
       const auto wasYielded = std::exchange(yielded, false);
       ++depth;
-      yieldChecks = 0;
-      queueChanged = false;
       const JSValueRef expired = JSValueMakeBoolean(context, policy.expired(now()));
       JSValueRef exception = nullptr;
       const auto continuation = function(call(callback, 1, &expired, &exception));
