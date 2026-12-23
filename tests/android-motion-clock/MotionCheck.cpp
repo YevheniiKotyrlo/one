@@ -95,7 +95,7 @@ void untold(double from, double to) {
 }
 
 // what starts at rest starts at the clock's own time, and never before what moved last
-void rests(double from, double to) {
+void rests(double from, double to, double next) {
   Display display{2};
   App app;
   display.refresh(from, true);
@@ -105,9 +105,9 @@ void rests(double from, double to) {
   expect(app.delay, 40, "a frame due later was put off by another time than its own", from, to);
   const double last = app.motion;
   expect(peach::host::loopMotionTime(app.loop, display.vsync + 5), display.vsync + 5, "the clock was off at rest", from, to);
-  display.refresh(from);
+  display.refresh(next);
   app.frame(display, kEveryFrame);
-  expect(app.motion, std::max(last, display.vsync), "motion ran backward over a rest", from, to);
+  expect(app.motion, std::max(last, display.vsync), "motion ran backward over a rest", to, next);
 }
 }  // namespace
 
@@ -117,7 +117,7 @@ int main() {
     for (const double to : kRates) {
       for (const int latency : {1, 2, 3}) changes(latency, from, to);
       untold(from, to);
-      rests(from, to);
+      for (const double next : {from, to}) rests(from, to, next);
     }
   }
   std::puts("from 24 to 240 Hz and over each change between them, motion moves by the time its pictures are shown for");
