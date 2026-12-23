@@ -26,8 +26,11 @@ public class SurfaceTexture {
     if (announced != null) Handler.messages.add(() -> announced.onFrameAvailable(this));
   }
 
-  // a draw takes the newest frame whatever the queue kept
-  public void takeFrame() { shown = queued; }
+  // a draw takes the newest frame whatever the queue kept. false before the first one
+  public boolean takeFrame() {
+    shown = queued;
+    return shown > 0;
+  }
 
   // how many frames the GPU queued after the one the window shows
   public int behind() { return queued - shown; }

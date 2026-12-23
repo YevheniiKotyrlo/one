@@ -52,8 +52,7 @@ public class TextureView extends View {
     }
     if (!updateLayer) return;
     updateLayer = false;
-    surface.takeFrame();
-    picture = true;
+    picture = surface.takeFrame();
     listener.onSurfaceTextureUpdated(surface);
   }
 
