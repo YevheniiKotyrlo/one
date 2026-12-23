@@ -127,6 +127,15 @@ struct ShaderPass {
   void render(const wgpu::Device& device, const wgpu::Texture& target,
               const wgpu::TextureView& backdrop = nullptr, const wgpu::TextureView& luma = nullptr,
               const wgpu::TextureView& chroma = nullptr, const wgpu::TextureView& overlay = nullptr) {
+    const auto encoder = device.CreateCommandEncoder();
+    encode(device, target, encoder, backdrop, luma, chroma, overlay);
+    const auto commands = encoder.Finish();
+    device.GetQueue().Submit(1, &commands);
+  }
+
+  void encode(const wgpu::Device& device, const wgpu::Texture& target, const wgpu::CommandEncoder& encoder,
+              const wgpu::TextureView& backdrop = nullptr, const wgpu::TextureView& luma = nullptr,
+              const wgpu::TextureView& chroma = nullptr, const wgpu::TextureView& overlay = nullptr) {
     wgpu::BindGroup group = !backdrop && uniformBindGroup ? uniformBindGroup : nullptr;
     if (!group) {
       wgpu::BindGroupEntry entries[5];
@@ -150,7 +159,6 @@ struct ShaderPass {
       bindings.entries = entries;
       group = device.CreateBindGroup(&bindings);
     }
-    const auto encoder = device.CreateCommandEncoder();
     wgpu::RenderPassColorAttachment color;
     color.view = target.CreateView();
     color.loadOp = composites ? wgpu::LoadOp::Load : wgpu::LoadOp::Clear;
@@ -163,8 +171,6 @@ struct ShaderPass {
     pass.SetBindGroup(0, group);
     pass.Draw(3);
     pass.End();
-    const auto commands = encoder.Finish();
-    device.GetQueue().Submit(1, &commands);
     dirty = false;
   }
 };
