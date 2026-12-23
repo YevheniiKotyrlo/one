@@ -43,6 +43,12 @@ class PeachTextureView extends TextureView {
     prepareSurfaceTexture();
   }
 
+  // Android drops the layers of a window that stops, and a dialog's views hear only that it shows again
+  @Override protected void onWindowVisibilityChanged(int visibility) {
+    super.onWindowVisibilityChanged(visibility);
+    if (visibility == VISIBLE && frames != null) frames.announce();
+  }
+
   private void prepareSurfaceTexture() {
     final int width = getWidth(), height = getHeight();
     if (isAvailable() || !isHardwareAccelerated() || width <= 0 || height <= 0) return;

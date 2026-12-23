@@ -18,7 +18,7 @@ public class TextureView extends View {
   };
   private SurfaceTexture surface;
   private SurfaceTextureListener listener;
-  private boolean layer, updateLayer, updateSurface;
+  private boolean layer, updateLayer, updateSurface, picture;
 
   public TextureView(Context context) { super(context); }
   public void setOpaque(boolean opaque) {}
@@ -32,9 +32,15 @@ public class TextureView extends View {
     updateSurface = true;
   }
 
+  // whether the window's last draw had a frame of this view's to show
+  public boolean hasPicture() { return picture; }
+
+  @Override protected void destroyHardwareResources() { layer = false; }
+
   @Override protected void draw() {
     if (!layer) {
       layer = true;
+      picture = false;
       boolean created = surface == null;
       if (created) surface = new SurfaceTexture(false);
       surface.setOnFrameAvailableListener(updateListener, null);
@@ -47,6 +53,7 @@ public class TextureView extends View {
     if (!updateLayer) return;
     updateLayer = false;
     surface.takeFrame();
+    picture = true;
     listener.onSurfaceTextureUpdated(surface);
   }
 

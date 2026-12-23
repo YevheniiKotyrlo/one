@@ -24,6 +24,7 @@ public class TextureFrameCheck {
         resized();
         movedInTheTree();
         attachedAndLaidOut();
+        windowOfItsOwn();
       }
       frameRate(sdk >= 35);
     }
@@ -85,6 +86,25 @@ public class TextureFrameCheck {
     expect("what the GPU heard once it had a size", "available 300x200", before.heard);
     // the window's first draw takes a frame queued before it
     expect("frames from the first draw on", EVERY, frames(before));
+  }
+
+  // a dialog left for the home screen, whose views draw nothing new before it shows again
+  private static void windowOfItsOwn() {
+    if (shownAgain(new TextureView(new Context())))
+      throw new AssertionError("Android's own TextureView keeps its picture, which it loses on a device");
+    if (!shownAgain(new PeachTextureView(new Context())))
+      throw new AssertionError("a still view is blank once its window shows again");
+  }
+
+  private static boolean shownAgain(TextureView view) {
+    Gpu gpu = new Gpu(view).start();
+    frames(gpu);
+    view.traverse();
+    if (!view.hasPicture()) throw new AssertionError("a view shows no picture before its window stops");
+    view.stop();
+    view.show();
+    view.traverse();
+    return view.hasPicture();
   }
 
   private static void frameRate(boolean asked) {

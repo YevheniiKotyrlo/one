@@ -3,9 +3,9 @@ package android.view;
 import android.content.Context;
 import android.os.Build;
 
-// a view alone in its window. attach, detach, layout and traverse are the window's
+// a view alone in its window. attach, detach, layout, traverse, stop and show are the window's
 public class View {
-  public static final int VISIBLE = 0, INVISIBLE = 4;
+  public static final int VISIBLE = 0, INVISIBLE = 4, GONE = 8;
   public static final float REQUESTED_FRAME_RATE_CATEGORY_DEFAULT = Float.NaN;
   public static final float REQUESTED_FRAME_RATE_CATEGORY_HIGH = -4;
 
@@ -34,6 +34,8 @@ public class View {
   protected void onLayout(boolean changed, int left, int top, int right, int bottom) {}
   protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {}
   protected void onVisibilityChanged(View changed, int visibility) {}
+  protected void onWindowVisibilityChanged(int visibility) {}
+  protected void destroyHardwareResources() {}
   protected void draw() {}
 
   public final void attach() {
@@ -51,6 +53,15 @@ public class View {
       onSizeChanged(width, height, oldWidth, oldHeight);
     }
     onLayout(changed, left, top, right, bottom);
+  }
+  // a window drops its layers as its activity stops, and only an activity's own hides its views
+  public final void stop() {
+    onWindowVisibilityChanged(GONE);
+    destroyHardwareResources();
+  }
+  public final void show() {
+    dirty = true;
+    onWindowVisibilityChanged(VISIBLE);
   }
   public final void traverse() {
     if (!dirty || visibility != VISIBLE) return;
