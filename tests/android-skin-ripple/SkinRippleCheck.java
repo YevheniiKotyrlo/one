@@ -26,6 +26,7 @@ public class SkinRippleCheck {
       change();
       changeWhileCopied();
       changeWhileRippling();
+      changeWhileAnimating();
       noCopy();
       closed();
     }
@@ -62,6 +63,18 @@ public class SkinRippleCheck {
     app.vsyncs(20);
     expectOrder("a second change during the ripple", "a+~+c+", app);
     app.expectFrames();
+  }
+
+  private static void changeWhileAnimating() {
+    App app = new App();
+    app.animates = true;
+    app.next = 'b';
+    app.vsync();
+    int before = app.ran;
+    app.vsyncs(Window.copyVsyncs);
+    if (app.ran != before) throw new AssertionError("the app draws frames its window keeps from the screen");
+    app.vsyncs(12);
+    expectOrder("a change during an animation", "a+~+b+", app);
   }
 
   private static void noCopy() {
@@ -112,6 +125,7 @@ public class SkinRippleCheck {
     final Window window;
     // the skin of the views, and the one the page changes to in its next frame
     char skin = 'a', next;
+    boolean animates;
     private SurfaceTexture target;
     private boolean drawing;
     private long time;
@@ -134,7 +148,7 @@ public class SkinRippleCheck {
       ran++;
       if (next != 0) change(next);
       next = 0;
-      frames.schedule(ripple.step(now) ? 0 : Double.NaN);
+      frames.schedule(ripple.step(now) || animates ? 0 : Double.NaN);
     }
 
     void vsync() {
