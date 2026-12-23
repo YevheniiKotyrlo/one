@@ -415,6 +415,9 @@ public class PeachActivity extends PeachActivityBase {
   private boolean resumed;
   private boolean inDisplayCallback;
   private volatile double displayDelay = Double.NaN;
+  // the last display frame asked for another at the next vsync
+  private boolean moving;
+  private PeachWindowRate windowRate;
   private boolean reactKeyboardVisible;
   private int reactKeyboardHeight;
   private WeakReference<PeachEditText> lastKeyboardEditor = new WeakReference<>(null);
@@ -624,6 +627,7 @@ public class PeachActivity extends PeachActivityBase {
     battery = new PeachBattery(this, this::emitNativeSourceEvent);
     network = new PeachNetwork(this, this::emitNativeSourceEvent);
     display = new PeachDisplay(this, this::emitNativeSourceEvent);
+    if (Build.VERSION.SDK_INT < 35) windowRate = new PeachWindowRate(getWindow());
     share = new PeachShare(this);
     clipboard = new PeachClipboard(this, this::emitNativeSourceEvent);
     motion = new PeachMotion(sensors, this::emitNativeSourceEvent);
@@ -822,6 +826,8 @@ public class PeachActivity extends PeachActivityBase {
       frame(time / 1_000_000.0);
     } finally {
       inDisplayCallback = false;
+      moving = displayDelay == 0;
+      if (moving && windowRate != null) windowRate.moved();
       postDisplay();
     }
   }
@@ -840,7 +846,7 @@ public class PeachActivity extends PeachActivityBase {
           skinRipple.getWidth() != root.getWidth() || skinRipple.getHeight() != root.getHeight() ||
           !drawSkinRipple((float) (elapsed / 1000))) clearSkinRipple();
       else {
-        rippleSurface.frameQueued();
+        rippleSurface.frameQueued(true);
         // the held image covers the surface until its first frame
         if (skinRipple.getChildCount() > 1) skinRipple.removeViewAt(1);
         return true;
@@ -1183,7 +1189,7 @@ public class PeachActivity extends PeachActivityBase {
   }
 
   private void frameQueued(long node) {
-    mount.frameQueued(node);
+    mount.frameQueued(node, moving);
   }
 
   // the front of the queue comes right after this vsync's traversal
@@ -2337,6 +2343,7 @@ public class PeachActivity extends PeachActivityBase {
     if (attached) detach();
     attached = false;
     Choreographer.getInstance().removeFrameCallback(render);
+    if (windowRate != null) windowRate.close();
     runtimeHandler.removeCallbacksAndMessages(null);
     mount.releasePublished();
     super.onDestroy();
