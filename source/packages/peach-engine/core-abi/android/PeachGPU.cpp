@@ -1,4 +1,5 @@
 #include "PeachGPU.h"
+#include "PeachShaderMailbox.h"
 #include "../gpu/dawn_disk_cache.h"
 #include "../gpu/dawn_init.h"
 #include "../gpu/gpu_surface.h"
@@ -9,7 +10,6 @@
 #include "../peach_core_value.h"
 #include <algorithm>
 #include <android/log.h>
-#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <pthread.h>
@@ -145,52 +145,23 @@ class GPU::LayerRenderer {
       : diskCache_(diskCache), thread_([this] { run(); }) {}
 
   ~LayerRenderer() {
-    {
-      const std::lock_guard lock(mutex_);
-      stopping_ = true;
-    }
-    wake_.notify_one();
+    mailbox_.stop();
     thread_.join();
   }
 
   void submit(peach_node node, std::shared_ptr<ANativeWindow> window, const ShaderInput& input,
               std::function<void()> wake) {
-    submitted_.insert_or_assign(node, Frame{std::move(window), input.program, input.uniforms,
+    mailbox_.submit(node, Frame{std::move(window), input.program, input.uniforms,
         input.needsRedraw, input.presented, input.queued, input.cameraFrame, std::move(wake),
         input.width, input.height});
   }
 
-  bool hasSubmitted() const { return !submitted_.empty(); }
-
-  void present() {
-    {
-      const std::lock_guard lock(mutex_);
-      for (auto& [node, frame] : submitted_) pending_.insert_or_assign(node, std::move(frame));
-    }
-    submitted_.clear();
-    wake_.notify_one();
-  }
-
-  void remove(peach_node node) {
-    submitted_.insert_or_assign(node, Frame{});
-    present();
-  }
-
-  void prepare(std::function<void(wgpu::Device)> ready) {
-    {
-      const std::lock_guard lock(mutex_);
-      preparations_.push_back(std::move(ready));
-    }
-    wake_.notify_one();
-  }
-
-  void retire(std::function<void()> release) {
-    {
-      const std::lock_guard lock(mutex_);
-      releases_.push_back(std::move(release));
-    }
-    wake_.notify_one();
-  }
+  bool hasSubmitted() const { return mailbox_.hasSubmitted(); }
+  void settle() { mailbox_.settle(); }
+  void present() { mailbox_.present(); }
+  void remove(peach_node node) { mailbox_.remove(node); }
+  void prepare(std::function<void(wgpu::Device)> ready) { mailbox_.prepare(std::move(ready)); }
+  void retire(std::function<void()> release) { mailbox_.retire(std::move(release)); }
 
  private:
   struct Frame {
@@ -217,21 +188,8 @@ class GPU::LayerRenderer {
     wgpu::Instance instance;
     wgpu::Device device;
     std::unordered_map<peach_node, Layer> layers;
-    std::unordered_map<peach_node, Frame> batch;
-    std::vector<std::function<void(wgpu::Device)>> preparations;
-    std::vector<std::function<void()>> releases;
     for (;;) {
-      bool stopping;
-      {
-        std::unique_lock lock(mutex_);
-        wake_.wait(lock, [this] {
-          return stopping_ || !pending_.empty() || !preparations_.empty() || !releases_.empty();
-        });
-        stopping = stopping_;
-        batch.swap(pending_);
-        preparations.swap(preparations_);
-        releases.swap(releases_);
-      }
+      auto [batch, preparations, releases, stopping] = mailbox_.take();
       if (stopping) {
         batch.clear();
         layers.clear();
@@ -242,7 +200,6 @@ class GPU::LayerRenderer {
         if (!instance) instance = gpu::createTimedWaitInstance();
         if (!device) device = createShaderDevice(instance, diskCache_);
         for (const auto& ready : preparations) ready(device);
-        preparations.clear();
       }
       for (const auto& [node, frame] : batch) {
         if (!frame.window) {
@@ -306,18 +263,11 @@ class GPU::LayerRenderer {
       }
       batch.clear();
       for (const auto& release : releases) release();
-      releases.clear();
     }
   }
 
-  // the host thread's, until present()
-  std::unordered_map<peach_node, Frame> submitted_;
-  std::mutex mutex_;
-  std::condition_variable wake_;
-  bool stopping_ = false;
-  std::unordered_map<peach_node, Frame> pending_;
-  std::vector<std::function<void(wgpu::Device)>> preparations_;
-  std::vector<std::function<void()>> releases_;
+  // half a 120 hz refresh, so a frame callback that waits still ends within its own
+  ShaderMailbox<peach_node, Frame, wgpu::Device> mailbox_{std::chrono::milliseconds(4)};
   gpu::DawnDiskCache* const diskCache_;
   std::thread thread_;
 };
@@ -812,6 +762,7 @@ bool GPU::draw(peach_core* core, double time, const std::function<bool(peach_nod
       if (!source.requested && source.latest) dropped.push_back(std::move(source.latest));
     }
   }
+  if (layerRenderer_) layerRenderer_->settle();
   return animate;
 }
 
