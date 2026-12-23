@@ -2,6 +2,7 @@ package dev.peach.core;
 
 import android.content.Context;
 import android.graphics.SurfaceTexture;
+import android.os.Build;
 import android.os.Handler;
 import android.view.TextureView;
 
@@ -40,7 +41,12 @@ class PeachTextureView extends TextureView {
     getSurfaceTextureListener().onSurfaceTextureAvailable(texture, width, height);
   }
 
-  final void frameQueued() {
-    if (frameAvailable != null) frameAvailable.onFrameAvailable(getSurfaceTexture());
+  // moving is whether the app draws at every vsync. from Android 15 a display with an adaptive rate
+  // runs a view that asks for none at about 60 Hz
+  final void frameQueued(boolean moving) {
+    if (frameAvailable == null) return;
+    if (Build.VERSION.SDK_INT >= 35)
+      setRequestedFrameRate(moving ? REQUESTED_FRAME_RATE_CATEGORY_HIGH : REQUESTED_FRAME_RATE_CATEGORY_DEFAULT);
+    frameAvailable.onFrameAvailable(getSurfaceTexture());
   }
 }

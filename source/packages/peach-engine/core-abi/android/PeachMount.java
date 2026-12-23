@@ -1546,11 +1546,11 @@ public final class PeachMount {
   }
 
   // the GPU queued a frame for the node's TextureView
-  void frameQueued(long handle) {
+  void frameQueued(long handle, boolean moving) {
     Node node = nodes.get(handle);
     if (node == null) return;
-    if (node.drawn != null) node.drawn.frameQueued();
-    else if (node.view instanceof GPUCanvasHost) ((GPUCanvasHost) node.view).surface.frameQueued();
+    if (node.drawn != null) node.drawn.frameQueued(moving);
+    else if (node.view instanceof GPUCanvasHost) ((GPUCanvasHost) node.view).surface.frameQueued(moving);
   }
 
   private int scrollFlags(long handle) {
