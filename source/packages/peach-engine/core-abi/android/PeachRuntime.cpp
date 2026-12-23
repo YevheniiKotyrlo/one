@@ -3038,8 +3038,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_requestDispl
 }
 
 extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_frame(
-    JNIEnv* env, jobject activity, jdouble time) {
-  if (env->IsSameObject(runtime.activity, activity)) host::loopFrame(runtime.loop.get(), time);
+    JNIEnv* env, jobject activity, jdouble time, jdouble refresh) {
+  if (env->IsSameObject(runtime.activity, activity)) host::loopFrame(runtime.loop.get(), time, refresh);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_presentShaders(
@@ -3240,7 +3240,10 @@ host::FrameResult Runtime::mountFrame(double time) {
   }, [this](peach_node shader, peach_node camera, bool shown) {
     env->CallVoidMethod(activity, showShaderEffect, jlong(shader), jlong(camera), jboolean(shown));
   }, [this] { requestFrame(host::kFramePaint); });
-  if (gpu.hasShaderFrames()) env->CallVoidMethod(activity, scheduleShaders);
+  if (gpu.hasShaderFrames()) {
+    gpu.startShaders(now(nullptr) - time, peach::currentFrameRefreshIntervalMs());
+    env->CallVoidMethod(activity, scheduleShaders);
+  }
   if (!pendingMeasurements.empty()) {
     if (mountedMeasurements.empty())
       env->CallVoidMethod(activity, scheduleMeasurements);

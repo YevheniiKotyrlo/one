@@ -819,7 +819,7 @@ public class PeachActivity extends PeachActivityBase {
     if (!attached) return;
     inDisplayCallback = true;
     try {
-      frame(time / 1_000_000.0);
+      frame(time / 1_000_000.0, 1000 / getDisplay().getRefreshRate());
     } finally {
       inDisplayCallback = false;
       postDisplay();
@@ -2348,7 +2348,7 @@ public class PeachActivity extends PeachActivityBase {
                              boolean resumed, boolean focused, boolean reducedMotion,
                              boolean highContrast, String cacheDirectory);
   private native void requestDisplay();
-  private native void frame(double time);
+  private native void frame(double time, double refresh);
   private native void presentShaders();
   native void updateGPUSurface(long node, Surface surface);
   private native void setDrawnWindow(long node, Surface surface, int width, int height);
