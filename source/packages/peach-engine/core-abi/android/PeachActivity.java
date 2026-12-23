@@ -415,6 +415,8 @@ public class PeachActivity extends PeachActivityBase {
   private boolean resumed;
   private boolean inDisplayCallback;
   private volatile double displayDelay = Double.NaN;
+  // the last display frame asked for another at the next vsync
+  private boolean moving;
   private boolean reactKeyboardVisible;
   private int reactKeyboardHeight;
   private WeakReference<PeachEditText> lastKeyboardEditor = new WeakReference<>(null);
@@ -822,6 +824,7 @@ public class PeachActivity extends PeachActivityBase {
       frame(time / 1_000_000.0);
     } finally {
       inDisplayCallback = false;
+      moving = displayDelay == 0;
       postDisplay();
     }
   }
@@ -840,7 +843,7 @@ public class PeachActivity extends PeachActivityBase {
           skinRipple.getWidth() != root.getWidth() || skinRipple.getHeight() != root.getHeight() ||
           !drawSkinRipple((float) (elapsed / 1000))) clearSkinRipple();
       else {
-        rippleSurface.frameQueued();
+        rippleSurface.frameQueued(true);
         // the held image covers the surface until its first frame
         if (skinRipple.getChildCount() > 1) skinRipple.removeViewAt(1);
         return true;
@@ -1183,7 +1186,7 @@ public class PeachActivity extends PeachActivityBase {
   }
 
   private void frameQueued(long node) {
-    mount.frameQueued(node);
+    mount.frameQueued(node, moving);
   }
 
   // the front of the queue comes right after this vsync's traversal
