@@ -376,12 +376,13 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
   _requestMount();
 }
 
-- (BOOL)canWaitFor:(NSData*)record {
-  if (!_spec || _sizedByText || _editor.isFirstResponder) return NO;
+- (BOOL)canWaitFor:(NSString*)kind record:(NSData*)record {
+  if (!_spec || _sizedByText || _editor.isFirstResponder || ![kind isEqualToString:@"domText"]) return NO;
   const auto next = peach_container::readTextControl({static_cast<const uint8_t*>(record.bytes), record.length});
-  // the keyboard moves focus past a disabled field, in sight or not
+  // in sight or not, the keyboard moves focus past a disabled field and the system fills in one it knows
   return next && !next->focused && NSInteger(next->focusRevision) == _focusRevision &&
-    next->disabled == _spec->disabled && next->fontSize == _spec->fontSize;
+    next->disabled == _spec->disabled && next->fontSize == _spec->fontSize &&
+    next->autoComplete.empty() && next->kind != "password";
 }
 - (void)configureRecord:(NSData*)record emit:(PeachContainerEmit)emit {
   const auto control = peach_container::readTextControl({static_cast<const uint8_t*>(record.bytes), record.length});

@@ -1999,8 +1999,8 @@ static BOOL PeachContainerIsSafeAreaFree(id<PeachContainer> container) {
 - (void)container:(peach_node)node surface:(peach_surface)surface
              kind:(NSString*)kind record:(NSData*)record emit:(PeachContainerEmit)emit {
   id<PeachContainer> container = PeachFindNodeObject(_containers, node);
-  if ([container respondsToSelector:@selector(canWaitFor:)] && [self controlOutOfSight:node] &&
-      [container canWaitFor:record]) {
+  if ([container respondsToSelector:@selector(canWaitFor:record:)] && [self controlOutOfSight:node] &&
+      [container canWaitFor:kind record:record]) {
     _controlChanges.insert_or_assign(node, ControlChange{kind, record, [emit copy]});
     return;
   }
