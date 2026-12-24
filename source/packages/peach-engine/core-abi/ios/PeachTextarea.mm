@@ -280,6 +280,7 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
   UILabel* _placeholder;
   UIColor* _caret;
   BOOL _measurementChanged;
+  BOOL _sizedByText;
   BOOL _paragraphPending;
   BOOL _placeholderFitValid;
   CGFloat _placeholderFitWidth;
@@ -296,6 +297,7 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
   BOOL _configuring;
   BOOL _revealAfterMount;
   void (^_requestMount)(void);
+  void (^_catchUp)(void);
   BOOL _marking;
   NSString* _marked;
   NSInteger _focusCount;
@@ -316,13 +318,15 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
 - (instancetype)initWithKeyboard:(PeachKeyboard*)keyboard core:(peach_core*)core
                          surface:(peach_surface)surface
                             node:(peach_node)node multiline:(BOOL)multiline
-                    requestMount:(void (^)(void))requestMount {
+                    requestMount:(void (^)(void))requestMount
+                         catchUp:(void (^)(void))catchUp {
   if ((self = [super init])) {
     _keyboard = keyboard;
     _core = core;
     _surface = surface;
     _node = node;
     _requestMount = [requestMount copy];
+    _catchUp = [catchUp copy];
     __weak PeachTextarea* weak = self;
     PeachComposition composition = ^BOOL(NSString* text, BOOL before) {
       return [weak markedText:text before:before];
@@ -372,6 +376,13 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
   _requestMount();
 }
 
+- (BOOL)canWaitFor:(NSData*)record {
+  if (!_spec || _sizedByText || _editor.isFirstResponder) return NO;
+  const auto next = peach_container::readTextControl({static_cast<const uint8_t*>(record.bytes), record.length});
+  // the keyboard moves focus past a disabled field, in sight or not
+  return next && !next->focused && NSInteger(next->focusRevision) == _focusRevision &&
+    next->disabled == _spec->disabled && next->fontSize == _spec->fontSize;
+}
 - (void)configureRecord:(NSData*)record emit:(PeachContainerEmit)emit {
   const auto control = peach_container::readTextControl({static_cast<const uint8_t*>(record.bytes), record.length});
   if (!control) [NSException raise:NSInvalidArgumentException format:@"invalid text control record"];
@@ -611,6 +622,8 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
 }
 
 - (CGSize)sizeThatFits:(CGSize)proposal widthExact:(BOOL)widthExact {
+  // the one line of a field of a given width is as tall whatever it says
+  if (_view || !widthExact) _sizedByText = YES;
   if (_field) return [_field sizeThatFits:proposal];
   _fitWidthExact = widthExact;
   const UIEdgeInsets inset = _view.textContainerInset;
@@ -790,6 +803,8 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
   }
 }
 
+- (BOOL)textViewShouldBeginEditing:(UITextView*)view { _catchUp(); return YES; }
+- (BOOL)textFieldShouldBeginEditing:(UITextField*)view { _catchUp(); return YES; }
 - (void)textViewDidBeginEditing:(UITextView*)view { [self focusChanged:YES]; }
 - (void)textViewDidEndEditing:(UITextView*)view { [self focusChanged:NO]; }
 - (void)textFieldDidBeginEditing:(UITextField*)view { [self focusChanged:YES]; }
