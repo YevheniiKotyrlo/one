@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.net.http.HttpResponseCache;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -37,6 +38,7 @@ import org.json.JSONObject;
 // fetches an app's images, and decodes each at the size it is shown
 final class PeachImageLoader {
   private static final int KEPT_SOURCES = 16 * 1024 * 1024;
+  private static final long KEPT_RESPONSES = 50 * 1024 * 1024;
   // the most pixels a picture is decoded to. android refuses to draw one of a little more
   private static final double MOST = 4096 * 4096;
 
@@ -388,6 +390,7 @@ final class PeachImageLoader {
       return decoder.run(new ByteArrayInputStream(dataBytes(source)));
     }
     if ("http".equals(scheme) || "https".equals(scheme)) {
+      keepResponses(context);
       HttpURLConnection connection = (HttpURLConnection) new URL(source).openConnection();
       try {
         connection.setConnectTimeout(15000);
@@ -410,6 +413,16 @@ final class PeachImageLoader {
       }
     }
     throw new IOException("Unsupported Android image source");
+  }
+
+  // a response stays on disk for as long as its headers let it, as on ios and in a browser
+  private static synchronized void keepResponses(Context context) {
+    if (HttpResponseCache.getInstalled() != null) return;
+    try {
+      HttpResponseCache.install(new File(context.getCacheDir(), "http"), KEPT_RESPONSES);
+    } catch (IOException unavailable) {
+      // the images still load, each from its server
+    }
   }
 
   // what a decode knows before it reads a pixel, which android tells only from inside it
