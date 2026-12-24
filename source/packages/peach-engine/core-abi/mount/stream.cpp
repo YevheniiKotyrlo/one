@@ -1625,21 +1625,21 @@ void peach_core_impl::layersTransformChanged(peach_core* core, int slot) {
     });
   }
 }
-bool peach_core_impl::layersLeaveViewOut(peach_core* core, int slot) {
+bool peach_core_impl::layersNodeFar(peach_core* core, int slot) {
   const auto* stream = core->active->layerStream;
   return stream && size_t(slot) < stream->visibilityStates.size() && stream->visibilityStates[slot].far;
 }
-uint64_t peach_core_impl::layersLeftOutRevision(peach_core* core) {
+uint64_t peach_core_impl::layersFarRevision(peach_core* core) {
   const auto* stream = core->active->layerStream;
   return stream ? stream->farRevision : 0;
 }
 peach_damage::Damage peach_core_impl::layersSight(peach_core* core, int slot, const peach_damage::Damage& sight) {
   auto* stream = core->active->layerStream;
-  if (!stream || !stream->hasCullState) return peach_damage::kFullDamage;
+  if (!stream || !stream->hasCullState || size_t(slot) >= stream->origins.size()) return peach_damage::kFullDamage;
   // a platform view may show its children elsewhere than the core lays them out
   const auto& around = stream->facts(core->table->handle(slot)) ? peach_damage::kFullDamage : sight;
   if (!mountScrollViewport(core, slot, stream->projectPeers)) return around;
-  // more than android's fastest fling, 8000 dp a second, moves a page in one frame
+  // a scroll the frame has not heard of yet, such as a key's, still shows what is mounted
   constexpr double kAhead = 0.25;
   const auto* d = core->table->doubles(slot);
   const double w = d[peach_scene::kWidth], h = d[peach_scene::kHeight];
@@ -1648,8 +1648,18 @@ peach_damage::Damage peach_core_impl::layersSight(peach_core* core, int slot, co
 }
 bool peach_core_impl::layersInSight(peach_core* core, int slot, const peach_damage::Damage& sight) {
   auto* stream = core->active->layerStream;
-  return sight.full || !stream || size_t(slot) >= stream->entries.size() ||
+  return sight.full || !stream || size_t(slot) >= std::min(stream->entries.size(), stream->origins.size()) ||
       LayerStream::intersects(stream->extent(core, slot), sight);
+}
+bool peach_core_impl::layersOutOfSight(peach_core* core, int slot) {
+  std::vector<int> path;
+  for (int at = slot; at >= 0; at = core->table->integers(at)[kParent]) path.push_back(at);
+  auto sight = peach_damage::kFullDamage;
+  for (auto at = path.rbegin(); at != path.rend(); ++at) {
+    if (!layersInSight(core, *at, sight)) return true;
+    sight = layersSight(core, *at, sight);
+  }
+  return false;
 }
 #if defined(__APPLE__)
 bool peach_core_impl::layersNodeCulled(peach_core* core, int slot) {

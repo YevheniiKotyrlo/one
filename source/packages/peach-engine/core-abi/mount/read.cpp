@@ -95,7 +95,8 @@ void visitNode(peach_core* core, int slot, int parent, const MountWalk& walk, co
     node.background_revision = 1 + 2 * static_cast<uint64_t>(core->cold[slot].localPaintRevision)
         + core->active->device.dark;
   walk.visit(walk.user, &node);
-  if (walk.drawnScopes && layersDrawsContent(core, node.node)) return;
+  const int first = i[kFirstChild];
+  if (first < 0 || (walk.drawnScopes && layersDrawsContent(core, node.node))) return;
   const auto sight = walk.skip ? layersSight(core, slot, around) : around;
   const auto visitChild = [&](int child) {
     if (!walk.skip || !walk.skip(walk.user, child, sight)) visitNode(core, child, slot, walk, sight);
@@ -104,7 +105,6 @@ void visitNode(peach_core* core, int slot, int parent, const MountWalk& walk, co
     return core->table->integers(child)[kNextSibling];
   };
   const auto zIndex = [core](int child) { return core->table->doubles(child)[kZIndex]; };
-  const int first = i[kFirstChild];
   for (int child = first; child >= 0; child = nextSibling(child)) {
     const int next = nextSibling(child);
     if (next < 0 || zIndex(child) <= zIndex(next)) continue;
