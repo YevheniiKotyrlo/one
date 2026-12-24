@@ -485,7 +485,11 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
       }
       _paragraphPending = NO;
     }
-    if (replaced) {
+    if (replaced && _field && !_field.isFirstResponder) {
+      // nobody is in the field, so there is no caret an edit would have to keep
+      _field.text = value;
+      _measurementChanged = YES;
+    } else if (replaced) {
       const NSUInteger oldLen = currentText.length;
       const NSUInteger newLen = value.length;
       NSUInteger prefix = 0;
