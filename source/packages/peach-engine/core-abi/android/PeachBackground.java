@@ -51,6 +51,7 @@ final class PeachBackground extends LayerDrawable {
   private final RectF paddingBox = new RectF();
   private final float[] paddingCorners = new float[8];
   private final float density;
+  private final ArrayList<PictureLayer> pictures;
   private Path[] borderPaths;
   // a border of one color whose sides differ in width fills between the border box and the padding box.
   // as a path, android would draw it on the cpu into a texture the size of the box
@@ -61,11 +62,12 @@ final class PeachBackground extends LayerDrawable {
   Path contentClip;
   private Paint[] borderPaints;
 
-  static PeachBackground create(long core, long node, boolean painted, float density,
-                                IntFunction<PeachImageLoader.Picture> images) {
+  static PeachBackground create(long core, long node, boolean painted, float density, float zoom,
+                                IntFunction<PeachImageLoader.Picture> images, PeachImageLoader loader) {
     double[] layers = painted ? read(core, node) : null;
     double[] border = null;
     ArrayList<double[]> shadows = new ArrayList<>();
+    ArrayList<PictureLayer> pictures = new ArrayList<>();
     ArrayList<Drawable> children = new ArrayList<>();
     children.add(new ColorDrawable());
     for (int index = 0; layers != null && index < layers.length;) {
@@ -84,9 +86,12 @@ final class PeachBackground extends LayerDrawable {
       }
       if ((flags & ~NEAREST) == IMAGE) {
         PeachImageLoader.Picture picture = images.apply((int) layers[offset]);
-        if (picture != null && picture.bitmap != null)
-          children.add(new TileLayer(layers, offset + 1, length == 13 ? offset + 9 : -1,
-              picture.bitmap, (flags & NEAREST) == 0, null, null, -1, 0));
+        if (picture != null) {
+          PictureLayer layer = new PictureLayer(layers, offset + 1, length == 13 ? offset + 9 : -1,
+              picture, (flags & NEAREST) != 0, zoom, loader);
+          pictures.add(layer);
+          children.add(layer);
+        }
       } else if (flags == GRADIENT) {
         int count = (int) layers[offset + 4];
         int extra = length - 5 - count * 5;
@@ -99,37 +104,31 @@ final class PeachBackground extends LayerDrawable {
           colors[stop] = Color.argb((float) layers[stopOffset + 4], (float) layers[stopOffset + 1],
               (float) layers[stopOffset + 2], (float) layers[stopOffset + 3]);
         }
-        children.add(new TileLayer(layers, (extra & 8) != 0 ? stopOffset + (extra & 1) : -1,
-            (extra & 4) != 0 ? index - 4 : -1, null, false, colors, positions, offset, shape));
+        children.add(new GradientLayer(layers, (extra & 8) != 0 ? stopOffset + (extra & 1) : -1,
+            (extra & 4) != 0 ? index - 4 : -1, colors, positions, offset, shape));
       }
     }
-    return new PeachBackground(children.toArray(new Drawable[0]), border, shadows, density);
+    return new PeachBackground(children.toArray(new Drawable[0]), border, shadows, pictures, density);
   }
 
-  private static final class TileLayer extends Drawable {
-    private final double[] values;
-    private final int tile, clip, gradient, shape;
-    private final Bitmap bitmap;
-    private final int[] colors;
-    private final float[] positions;
-    private final Paint paint = new Paint();
+  // one tile, repeated over the box
+  private abstract static class TileLayer extends Drawable {
+    final double[] values;
+    final Paint paint = new Paint();
+    float tileWidth, tileHeight;
+    private final int tile, clip;
     private final RectF clipped = new RectF();
-    private final RectF destination = new RectF();
-    private float firstX, firstY, tileWidth, tileHeight, stepX, stepY;
+    private float firstX, firstY, stepX, stepY;
     private int columns, rows;
 
-    TileLayer(double[] values, int tile, int clip, Bitmap bitmap, boolean filter,
-              int[] colors, float[] positions, int gradient, int shape) {
+    TileLayer(double[] values, int tile, int clip) {
       this.values = values;
       this.tile = tile;
       this.clip = clip;
-      this.bitmap = bitmap;
-      this.colors = colors;
-      this.positions = positions;
-      this.gradient = gradient;
-      this.shape = shape;
-      paint.setFilterBitmap(filter);
     }
+
+    abstract void tileChanged();
+    abstract void drawTile(Canvas canvas, float x, float y);
 
     @Override protected void onBoundsChange(Rect bounds) {
       float width = bounds.width();
@@ -157,7 +156,81 @@ final class PeachBackground extends LayerDrawable {
         stepX = width * (float) values[tile + 6];
         stepY = height * (float) values[tile + 7];
       }
-      if (gradient < 0) return;
+      tileChanged();
+    }
+
+    @Override public void draw(Canvas canvas) {
+      int restore = canvas.save();
+      canvas.clipRect(clipped);
+      for (int row = 0; row < rows; row++)
+        for (int column = 0; column < columns; column++)
+          drawTile(canvas, firstX + column * stepX, firstY + row * stepY);
+      canvas.restoreToCount(restore);
+    }
+
+    @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+    @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
+    @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+  }
+
+  private static final class PictureLayer extends TileLayer {
+    private final PeachImageLoader.Picture picture;
+    private final PeachImageLoader loader;
+    private final PeachImageLoader.ShownPicture shown;
+    private final boolean nearest;
+    private final RectF destination = new RectF();
+    private float zoom;
+    private Bitmap bitmap;
+
+    PictureLayer(double[] values, int tile, int clip, PeachImageLoader.Picture picture, boolean nearest,
+                 float zoom, PeachImageLoader loader) {
+      super(values, tile, clip);
+      this.picture = picture;
+      this.nearest = nearest;
+      this.zoom = zoom;
+      this.loader = loader;
+      paint.setFilterBitmap(!nearest);
+      shown = loader.new ShownPicture(decoded -> {
+        bitmap = decoded;
+        invalidateSelf();
+      });
+    }
+
+    void setZoom(float next) {
+      if (zoom == next) return;
+      zoom = next;
+      tileChanged();
+    }
+
+    void end() { shown.end(); }
+
+    @Override void tileChanged() {
+      if (tileWidth > 0 && tileHeight > 0)
+        shown.show(nearest ? loader.ownSize(picture) : loader.size(picture, tileWidth, tileHeight, zoom));
+    }
+
+    @Override void drawTile(Canvas canvas, float x, float y) {
+      if (bitmap == null) return;
+      destination.set(x, y, x + tileWidth, y + tileHeight);
+      canvas.drawBitmap(bitmap, null, destination, paint);
+    }
+  }
+
+  private static final class GradientLayer extends TileLayer {
+    private final int[] colors;
+    private final float[] positions;
+    private final int gradient, shape;
+
+    GradientLayer(double[] values, int tile, int clip, int[] colors, float[] positions, int gradient, int shape) {
+      super(values, tile, clip);
+      this.colors = colors;
+      this.positions = positions;
+      this.gradient = gradient;
+      this.shape = shape;
+      paint.setFilterBitmap(false);
+    }
+
+    @Override void tileChanged() {
       float x0 = tileWidth * (float) values[gradient];
       float y0 = tileHeight * (float) values[gradient + 1];
       float x1 = tileWidth * (float) values[gradient + 2];
@@ -188,38 +261,27 @@ final class PeachBackground extends LayerDrawable {
       return shader;
     }
 
-    @Override public void draw(Canvas canvas) {
-      int restore = canvas.save();
-      canvas.clipRect(clipped);
-      for (int row = 0; row < rows; row++) {
-        float y = firstY + row * stepY;
-        for (int column = 0; column < columns; column++) {
-          float x = firstX + column * stepX;
-          if (bitmap != null) {
-            destination.set(x, y, x + tileWidth, y + tileHeight);
-            canvas.drawBitmap(bitmap, null, destination, paint);
-          } else {
-            int saved = canvas.save();
-            canvas.translate(x, y);
-            canvas.drawRect(0, 0, tileWidth, tileHeight, paint);
-            canvas.restoreToCount(saved);
-          }
-        }
-      }
-      canvas.restoreToCount(restore);
+    @Override void drawTile(Canvas canvas, float x, float y) {
+      int saved = canvas.save();
+      canvas.translate(x, y);
+      canvas.drawRect(0, 0, tileWidth, tileHeight, paint);
+      canvas.restoreToCount(saved);
     }
-
-    @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
-    @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
-    @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
   }
 
-  private PeachBackground(Drawable[] layers, double[] border, ArrayList<double[]> shadows, float density) {
+  private PeachBackground(Drawable[] layers, double[] border, ArrayList<double[]> shadows,
+                          ArrayList<PictureLayer> pictures, float density) {
     super(layers);
     this.border = border;
     this.shadows = shadows;
+    this.pictures = pictures;
     this.density = density;
   }
+
+  // how many times larger than its layout the box is drawn
+  void setZoom(float zoom) { for (PictureLayer picture : pictures) picture.setZoom(zoom); }
+
+  void end() { for (PictureLayer picture : pictures) picture.end(); }
 
   void setColor(int color) { ((ColorDrawable) getDrawable(0)).setColor(color); }
 
