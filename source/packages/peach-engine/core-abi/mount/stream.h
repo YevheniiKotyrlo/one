@@ -35,6 +35,8 @@ void layersInlineTintChanged(peach_core* core, int slot);
 void layersTransformChanged(peach_core* core, int slot);
 void layersNativeScrolled(peach_core* core, int slot, double x, double y);
 void layersObserveNativeScroll(peach_core* core, bool paint, bool virtualViews);
+// whether a scroll went past what the last peach_layers_read made, while elements out of sight still wait
+bool layersScrolledPastMade(peach_core* core, peach_node node);
 void layersDetachForRetirement(peach_core* core, uint64_t root);
 bool layersAwaitRetirement(peach_core* core, uint64_t node);
 void layersRetire(peach_core* core, int slot);
