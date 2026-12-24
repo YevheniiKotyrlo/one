@@ -1,5 +1,11 @@
 import { afterEach, expect, test } from 'bun:test'
-import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { renderWithFrame } from '@one/runtime/core/native/runtime-scheduler'
 import { createRenderer } from '../../src/react-runtime/reconciler'
 import { memoryContainer, memoryHost, textContent } from './memory'
@@ -15,7 +21,10 @@ const promisesSettled = () => Bun.sleep(0)
 
 // a page on a native host, whose frames go as `tests/frame-updates` finds the host loop's: the frame
 // callbacks and their promises, a task of react's and its promises, the drawing, react's other tasks
-async function mount(page: ReactNode, saysWhatItsFrameTakes = true) {
+async function mount(
+  page: ReactNode,
+  { saysWhatItsFrameTakes = true, concurrentStoreUpdates = false } = {},
+) {
   const callbacks: FrameRequestCallback[] = []
   const tasks: Work[] = []
   const container = memoryContainer()
@@ -24,6 +33,7 @@ async function mount(page: ReactNode, saysWhatItsFrameTakes = true) {
   globalThis.requestAnimationFrame = (callback) => callbacks.push(callback)
   if (saysWhatItsFrameTakes) globalThis.__peachFrameTakesUpdates = () => takesUpdates
   const renderer = createRenderer(memoryHost, {
+    concurrentStoreUpdates,
     scheduler: {
       schedule(task) {
         tasks.push(task)
@@ -146,6 +156,51 @@ test('an update made between frames waits for the next', async () => {
 })
 
 test('a host that cannot say what its frame takes draws an update with the next', async () => {
-  const frames = await mount(<Clock />, false)
+  const frames = await mount(<Clock />, { saysWhatItsFrameTakes: false })
   expect(await frames(5)).toEqual(['0', '2', '2', '4', '4'])
+})
+
+// a store that changes in each animation frame, and what reads it
+function tickingStore() {
+  let value = 0
+  const listeners = new Set<() => void>()
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener)
+    return () => void listeners.delete(listener)
+  }
+  const start = (changed?: (value: number) => void) => {
+    const tick = () => {
+      value++
+      for (const listener of listeners) listener()
+      changed?.(value)
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  }
+  return { start, useValue: () => useSyncExternalStore(subscribe, () => value) }
+}
+
+for (const concurrentStoreUpdates of [false, true])
+  test(`a store that changes in each animation frame draws in each, its updates ${concurrentStoreUpdates ? '' : 'not '}concurrent`, async () => {
+    const { start, useValue } = tickingStore()
+    const Reader = () => <output>{useValue()}</output>
+    const frames = await mount(<Reader />, { concurrentStoreUpdates })
+    start()
+    expect(await frames(5)).toEqual(['1', '2', '3', '4', '5'])
+  })
+
+test('a store and a state that change in one frame share its render', async () => {
+  const { start, useValue } = tickingStore()
+  let renders = 0
+  let show = (_step: number) => {}
+  function Page() {
+    const [step, setStep] = useState(0)
+    show = setStep
+    renders++
+    return <output>{`${useValue()}:${step}`}</output>
+  }
+  const frames = await mount(<Page />, { concurrentStoreUpdates: true })
+  start((value) => show(value))
+  expect(await frames(3)).toEqual(['1:1', '2:2', '3:3'])
+  expect(renders).toBe(4)
 })

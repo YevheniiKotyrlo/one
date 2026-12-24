@@ -695,7 +695,8 @@ class RuntimeRoot<I, C, H> {
   readonly #storeRetries = new WeakSet<Owner>()
   // the lane whose last render went stale before it could commit
   #staleLane: Lane | 0 = 0
-  #storeFramePending = false
+  // whether changed stores wait for a frame to render with, or for react's turn now that it came
+  #storeFrame: 'waiting' | 'due' | null = null
   #hasSnapshotClasses = false
 
   constructor(
@@ -759,13 +760,15 @@ class RuntimeRoot<I, C, H> {
     // a layout effect can notify readers mounted in another root.
     if (this.inFlushSync() || commitDepth > 0 || isInputActive()) {
       this.#schedule(owner, Urgent, 'useSyncExternalStore')
-    } else if (!this.#storeFramePending) {
-      this.#storeFramePending = true
-      requestAnimationFrame(() => {
-        this.options.scheduler.schedule(() => {
-          this.#storeFramePending = false
-          this.#scheduleStores(Store)
-        })
+    } else if (!this.#storeFrame) {
+      this.#storeFrame = 'waiting'
+      const withFrame =
+        typeof this.defaultUpdateSchedule === 'function'
+          ? this.defaultUpdateSchedule
+          : requestAnimationFrame
+      withFrame(() => {
+        this.#storeFrame = 'due'
+        this.#scheduleConcurrent()
       })
     }
   }
@@ -1050,6 +1053,12 @@ class RuntimeRoot<I, C, H> {
 
   #runConcurrent: Work = (timedOut) => {
     if (this.#lanes & Urgent) this.flushUrgent()
+    // a default render that begins now takes the changed stores with it
+    const beginsDefault = !!(this.#lanes & Default) && this.#work?.lane !== Default
+    if (this.#storeFrame === 'due' && !beginsDefault) {
+      this.#storeFrame = null
+      this.#scheduleStores(Store)
+    }
     if (this.#lanes & Store) this.#run(Store, timedOut)
     else if (this.#lanes & Default) this.#run(Default, timedOut)
     else if (this.#lanes & Transition) this.#run(Transition, timedOut)
@@ -1113,7 +1122,10 @@ class RuntimeRoot<I, C, H> {
         if (pass) this.#discardDetachedTrees(pass)
         // include pending store readers before new children read their snapshots,
         // so consistency checks don't have to restart the whole default render.
-        if (lane === Default && this.#storeFramePending) this.#scheduleStores(Default)
+        if (lane === Default && this.#storeFrame) {
+          if (this.#storeFrame === 'due') this.#storeFrame = null
+          this.#scheduleStores(Default)
+        }
         const current = this.#current
         const root = alternate(current)
         root.parent = null
