@@ -84,6 +84,8 @@ const frameMarginMs = 3
 // resumes closer than this share a frame; resumes further apart are not consecutive frames.
 const minFrameIntervalMs = 4
 const maxFrameIntervalMs = 34
+// a turn this often doubled holds any render
+const maxDrops = 10
 
 export function startListPreparation(work: () => void) {
   startTransition(() => {
@@ -704,6 +706,9 @@ class RuntimeRoot<I, C, H> {
   readonly #storeRetries = new WeakSet<Owner>()
   // the lane whose last render went stale before it could commit
   #staleLane: Lane | 0 = 0
+  // how many renders newer work dropped before they finished. each doubles the turns of the
+  // next, or work that comes at every frame would keep it from ever finishing
+  readonly #drops = laneRecord()
   // whether changed stores wait for a frame to render with, or for react's turn now that it came
   #storeFrame: 'waiting' | 'due' | null = null
   #hasSnapshotClasses = false
@@ -1028,6 +1033,12 @@ class RuntimeRoot<I, C, H> {
     else this.#scheduleConcurrent()
   }
 
+  #drop(pass: Pass<I, C, H>) {
+    this.#discardDetachedTrees(pass)
+    if (pass.lane & (Store | anyDefault) && this.#drops[pass.lane] < maxDrops)
+      this.#drops[pass.lane]++
+  }
+
   #scheduleConcurrent() {
     this.#cancel ??= this.options.scheduler.schedule(this.#runConcurrent)
   }
@@ -1135,7 +1146,7 @@ class RuntimeRoot<I, C, H> {
       const sliceStart =
         recordPass || listPreparation || prepareInitialHosts ? performance.now() : 0
       if (!pass || pass.lane !== lane || this.#invalidated) {
-        if (pass) this.#discardDetachedTrees(pass)
+        if (pass) this.#drop(pass)
         if (isDefault(lane)) {
           this.#defaultLane = otherDefault(lane)
           // include pending store readers before new children read their snapshots,
@@ -1194,17 +1205,25 @@ class RuntimeRoot<I, C, H> {
       const renderedThisTurn = pass.cursor !== null
       let visits = 0
       let ranAppCode = false
+      // what the turn has worked on, and how much more of it a render dropped before may do
+      let worked = 0
+      let overtime = -1
       while (pass.cursor) {
-        if (
-          lane !== Urgent &&
-          !timedOut &&
-          (this.#lanes & Urgent || this.options.scheduler.shouldYield(ranAppCode))
-        ) {
-          if (pass.timing) {
-            pass.timing.renderMs += performance.now() - sliceStart
-            pass.timing.yields++
+        worked++
+        if (lane !== Urgent && !timedOut) {
+          let over = !!(this.#lanes & Urgent)
+          if (!over && overtime > 0) overtime--
+          else if (!over && this.options.scheduler.shouldYield(ranAppCode)) {
+            if (overtime < 0) overtime = worked * (2 ** this.#drops[lane] - 1)
+            over = overtime === 0
           }
-          return
+          if (over) {
+            if (pass.timing) {
+              pass.timing.renderMs += performance.now() - sliceStart
+              pass.timing.yields++
+            }
+            return
+          }
         }
         if ((listPreparation || prepareInitialHosts) && (++visits & 7) === 0) {
           const now = performance.now()
@@ -1318,14 +1337,14 @@ class RuntimeRoot<I, C, H> {
         }
       }
       if (this.#invalidated) {
-        this.#discardDetachedTrees(pass)
+        this.#drop(pass)
         this.#work = null
         return
       }
       this.#work = null
       this.#lanes &= ~lane
       if (this.#repairStoreReads(pass)) {
-        this.#discardDetachedTrees(pass)
+        this.#drop(pass)
         return
       }
       let stale = false
@@ -1359,7 +1378,7 @@ class RuntimeRoot<I, C, H> {
         }
       }
       if (stale && (lane !== Urgent || retryInLane)) {
-        this.#discardDetachedTrees(pass)
+        this.#drop(pass)
         if (lane !== Urgent) {
           this.#lanes |= lane
           this.#staleLane = lane
@@ -1399,6 +1418,7 @@ class RuntimeRoot<I, C, H> {
         for (const { owner, getSnapshot, value } of pass.snapshots)
           if (!matchesExternalSnapshot(getSnapshot, value)) this.#refreshStore(owner)
       if (this.#staleLane === lane) this.#staleLane = 0
+      if (this.#drops[lane]) this.#drops[lane]--
       let journaled = false
       let causes = 0
       const timing = pass.timing
