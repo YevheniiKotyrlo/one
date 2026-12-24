@@ -1777,8 +1777,11 @@ test('One gives a dropped render no longer turns than it needs', () => {
   while (!page.idle()) turns.push(page.frame())
   expect(Math.max(...turns)).toBeWithin(turn + 1, 2 * turn + 2)
   expect(turns.reduce((sum, cells) => sum + cells)).toBe(60)
-  load(2)
-  expect(twoTurns()).toBe(turn)
+  for (const step of [2, 3]) {
+    load(step)
+    expect(twoTurns()).toBe(turn)
+    while (!page.idle()) page.frame()
+  }
 })
 
 test('One keeps an update that waits for the frame a retry waits for', async () => {

@@ -17,11 +17,6 @@ export function isDefault(lane: Lane): lane is DefaultLane {
   return lane === Default || lane === OtherDefault
 }
 
-// the default lanes are one to all but the updates they take
-export function laneKind(lane: Lane): Exclude<Lane, typeof OtherDefault> {
-  return lane === OtherDefault ? Default : lane
-}
-
 export function otherDefault(lane: DefaultLane): DefaultLane {
   return lane === Default ? OtherDefault : Default
 }
