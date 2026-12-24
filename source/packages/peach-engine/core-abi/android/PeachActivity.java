@@ -931,6 +931,7 @@ public class PeachActivity extends PeachActivityBase {
   }
 
   private boolean stepFrameScroll() {
+    mount.stepMovingScrolls();
     return mount.stepScrollSeeks();
   }
 
