@@ -705,7 +705,10 @@ public final class PeachMount {
       if (coast == null) {
         int position = horizontal ? view.getScrollX() : view.getScrollY();
         int rest = snap(position);
-        if (rest != position) glide(view, position, rest, 0);
+        if (rest != position) {
+          coasts();
+          glide(view, position, rest, 0);
+        }
       }
       // the page runs between two reports, and would take a drag that ended for the end of the scroll
       report(coast == null ? PeachActivity.SCROLL_DRAG_ENDED : PeachActivity.SCROLL_MOMENTUM_BEGAN);
@@ -765,8 +768,17 @@ public final class PeachMount {
           handle, phase, node.reportedX, node.reportedY, 0, 0);
     }
 
+    // the coast's first step comes before its frame, as those after it
+    private void coasts() {
+      Node node = nodes.get(handle);
+      if (node == null) return;
+      moving(node);
+      ((PeachActivity) root.getContext()).requestFrame();
+    }
+
     boolean fling(FrameLayout view, int position, int velocity) {
       flinging = true;
+      coasts();
       if (css) {
         int end = horizontal ? view.getChildAt(0).getWidth() - view.getWidth()
             : view.getChildAt(0).getHeight() - view.getHeight();
