@@ -452,7 +452,8 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
   _spec = spec;
   NSString* value = PeachRecordString(spec.value);
   NSString* currentText = [self text] ?: @"";
-  UITextRange* marked = _editor.markedTextRange;
+  // only the editor somebody types in has marked text, and asking another gives it a caret to keep
+  UITextRange* marked = _editor.isFirstResponder ? _editor.markedTextRange : nil;
 
   // inline predictions arrive as attributed marked text outside the IME callbacks.
   const BOOL replaced = !_marking && !(marked && _marked) &&
