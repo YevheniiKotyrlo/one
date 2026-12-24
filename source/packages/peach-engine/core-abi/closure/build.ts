@@ -59,8 +59,10 @@ import {
 import { deferredNitroSources } from '../build/deferred-nitro'
 import { iosFleetObjects } from '../build/ios-fleet-objects'
 import {
+  iosHostFileLabel,
   iosHostLinkVariants,
   iosHostSources,
+  iosHostVariantLabel,
   isIOSHostVariantFlag,
 } from '../build/ios-host-sources'
 import {
@@ -1223,7 +1225,8 @@ function compile(
 ) {
   compiledSources.add(source)
   if (rasterAbi && rasterHotSources.has(label)) extra = [...extra, '-O3']
-  else if (iosReleaseSize && isIOSHotSource(label)) extra = [...extra, '-O2']
+  else if (iosReleaseSize && isIOSHotSource(iosHostFileLabel(label)))
+    extra = [...extra, '-O2']
   const language = source.endsWith('.c')
     ? 'c'
     : source.endsWith('.m')
@@ -2252,7 +2255,7 @@ if (react) {
       const inputs: string[] = []
       compile(
         path,
-        label + '-link-' + (requires.join('-') || 'base'),
+        iosHostVariantLabel(label, requires),
         ['-fobjc-arc', ...commonFlags, ...flags],
         undefined,
         inputs,

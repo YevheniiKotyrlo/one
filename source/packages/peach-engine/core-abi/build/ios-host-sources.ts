@@ -152,6 +152,19 @@ export function isIOSHostVariantFlag(flag: string): boolean {
   )
 }
 
+const LINK_VARIANT = '-link-'
+
+// a file whose code depends on what an app links is one object for each set of services
+export function iosHostVariantLabel(file: string, requires: readonly string[]): string {
+  return file + LINK_VARIANT + (requires.join('-') || 'base')
+}
+
+// the file an object is compiled from
+export function iosHostFileLabel(label: string): string {
+  const variant = label.indexOf(LINK_VARIANT)
+  return variant < 0 ? label : label.slice(0, variant)
+}
+
 export function iosHostLinkVariants(
   contents: string,
   groups: readonly string[],
