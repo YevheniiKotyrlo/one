@@ -202,6 +202,7 @@ export function configureInput(
         maximum: spec.max,
         step: spec.step,
         ticks: false,
+        hidesControl: spec.hidesControl,
         tint: spec.tint,
       }
       break

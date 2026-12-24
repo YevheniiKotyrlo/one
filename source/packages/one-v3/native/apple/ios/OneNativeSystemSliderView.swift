@@ -3,12 +3,17 @@ import UIKit
 @objcMembers public final class OneNativeSystemSliderView: UIView, OneNativeDirectMeasure {
   // swiftui proposes 31 points even when the liquid glass control's intrinsic height is 34.
   private static let trackHeight: CGFloat = 31
+  // a thumb nobody sees is still held where it stands
+  private static let hiddenThumb = UIGraphicsImageRenderer(
+    size: CGSize(width: trackHeight, height: trackHeight)
+  ).image { _ in }
   private let control = SystemSlider()
   private var controlled = OneNativeControlled<Double>(0)
   private var minimumValue = 0.0
   private var maximumValue = 100.0
   private var stepValue = 1.0
   private var showsTicks = false
+  private var hidesControl = false
   private var span: Double { maximumValue - minimumValue }
   private var stepCount: Double { span / stepValue }
   private var lastStep: Double { stepCount.rounded(.down) }
@@ -27,7 +32,8 @@ import UIKit
 
   public func configure(
     _ value: Double, acknowledgedEvent: Int, revision: Int, minimum: Double, maximum: Double,
-    step: Double, ticks: Bool, label: String, hint: String, disabled: Bool, tint: UIColor?
+    step: Double, ticks: Bool, hidesControl: Bool, label: String, hint: String, disabled: Bool,
+    tint: UIColor?
   ) {
     if let next = controlled.applying(value, acknowledged: acknowledgedEvent, revision: revision) {
       controlled = next
@@ -40,7 +46,16 @@ import UIKit
       configureTrack()
     }
     control.isEnabled = !disabled
-    if control.minimumTrackTintColor != tint { control.minimumTrackTintColor = tint }
+    if self.hidesControl != hidesControl {
+      self.hidesControl = hidesControl
+      let track = hidesControl ? UIImage() : nil
+      control.setMinimumTrackImage(track, for: .normal)
+      control.setMaximumTrackImage(track, for: .normal)
+      control.setThumbImage(hidesControl ? Self.hiddenThumb : nil, for: .normal)
+    }
+    // a tint takes the place of the track's image
+    let trackTint = hidesControl ? nil : tint
+    if control.minimumTrackTintColor != trackTint { control.minimumTrackTintColor = trackTint }
     control.accessibilityLabel = label
     control.accessibilityHint = hint.isEmpty ? nil : hint
     updateValue()

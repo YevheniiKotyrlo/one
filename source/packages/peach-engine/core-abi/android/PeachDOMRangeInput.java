@@ -2,8 +2,11 @@ package dev.peach.core;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.widget.SeekBar;
+import java.util.Collections;
 import java.util.function.BiConsumer;
 
 // an html range input as android's own slider. like the date input it counts the
@@ -13,6 +16,7 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
   private static final int CONTINUOUS = 1000;
 
   private final BiConsumer<String, String> emit;
+  private final Drawable thumb = getThumb(), track = getProgressDrawable();
   private int revision = -1, eventCount;
   private double value, min, unit;
 
@@ -21,7 +25,7 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
     final double value, min, max, step;
     final String label, valueText;
     final Integer tint;
-    final boolean disabled;
+    final boolean hidesControl, disabled;
 
     Props(PeachContainerRecord record) {
       revision = (int) record.number();
@@ -33,6 +37,7 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
       label = record.string("");
       valueText = record.string("");
       tint = record.color();
+      hidesControl = record.flag();
       disabled = record.flag();
     }
   }
@@ -44,6 +49,7 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
   }
 
   void configure(Props next) {
+    if (next.hidesControl != (getThumb() == null)) hideControl(next.hidesControl);
     if (next.revision != revision) {
       revision = next.revision;
       eventCount = 0;
@@ -61,6 +67,28 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
       setThumbTintList(ColorStateList.valueOf(next.tint));
     }
     setEnabled(!next.disabled);
+  }
+
+  // the page draws the track and the thumb of a range with appearance: none, which this still moves
+  private void hideControl(boolean hidden) {
+    setThumb(hidden ? null : thumb);
+    setProgressDrawable(hidden ? null : track);
+    setSystemGestureExclusionRects(Collections.emptyList());
+    // a slider places its thumb as it takes a size
+    onSizeChanged(getWidth(), getHeight(), getWidth(), getHeight());
+    refreshDrawableState();
+  }
+
+  // android keeps the back gesture off its own thumb. the page's can stand anywhere in the input
+  @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+    super.onSizeChanged(width, height, oldWidth, oldHeight);
+    if (getThumb() == null)
+      setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, width, height)));
+  }
+
+  // one color fades without a layer of its own
+  @Override public boolean hasOverlappingRendering() {
+    return getThumb() != null || getBackground() instanceof PeachBackground;
   }
 
   @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
