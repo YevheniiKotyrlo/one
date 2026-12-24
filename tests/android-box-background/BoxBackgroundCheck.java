@@ -129,6 +129,7 @@ final class BoxBackgroundCheck {
     double[] widths = {1, 1, 1, 1};
     int[] colors = {0xffff0000, 0xffff0000, 0xffff0000, 0xffff0000};
     PeachBackground box = box(126, 126, layers(widths, colors, SOLID), new float[] {24, 24, 24, 24});
+    drawn(box, 1, 1);
     int shaped = Path.shaped, invalidated = box.invalidated;
     for (int frame = 1; frame <= 18; frame++) {
       box.setLayers(layers(widths, colors, SOLID), DENSITY, image -> null);
