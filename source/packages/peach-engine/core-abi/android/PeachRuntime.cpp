@@ -1306,7 +1306,9 @@ struct Runtime {
 };
 
 JSValueRef Runtime::call(size_t count, const JSValueRef* args, JSValueRef* error) {
-  const auto op = count ? string(context, args[0]) : "";
+  const std::string called = count ? string(context, args[0]) : "";
+  // a view tells names of other lengths apart without reading them
+  const std::string_view op = called;
   const auto code = static_cast<PeachCoreOp>(peach_op_code(op));
   const auto arg = [&](size_t index) {
     return index < count ? args[index] : JSValueMakeUndefined(context);
@@ -1333,7 +1335,7 @@ JSValueRef Runtime::call(size_t count, const JSValueRef* args, JSValueRef* error
       op == "configureAndroidStack") {
     const auto removal = op == "gestureRemoveSwitch";
     const auto key = std::make_pair(node(1),
-        (removal ? "gestureSwitch" : op) + (op == "container" ? ":" + string(context, arg(2)) : ""));
+        (removal ? "gestureSwitch" : called) + (op == "container" ? ":" + string(context, arg(2)) : ""));
     std::vector<JSValueRef> retained(removal ? args + count : args, args + count);
     for (const auto value : retained) JSValueProtect(context, value);
     if (const auto found = configurations.find(key); found != configurations.end()) {
@@ -1494,7 +1496,7 @@ JSValueRef Runtime::call(size_t count, const JSValueRef* args, JSValueRef* error
     if (status != PEACH_OK && !*error) {
       char detail[256]{};
       peach_core_last_error(core, detail, sizeof(detail));
-      *error = text(context, op + " failed with status " + std::to_string(status) + ": " + detail);
+      *error = text(context, called + " failed with status " + std::to_string(status) + ": " + detail);
     }
     if (!*error) requestFrame(host::kFrameCommit);
     return result;
@@ -2764,13 +2766,13 @@ JSValueRef Runtime::call(size_t count, const JSValueRef* args, JSValueRef* error
     transaction = nullptr;
     pendingCommitChanges.clear();
   } else {
-    *error = text(context, "Android host operation unavailable: " + op);
+    *error = text(context, "Android host operation unavailable: " + called);
     return result;
   }
   if (status != PEACH_OK && !*error) {
     char detail[256]{};
     peach_core_last_error(core, detail, sizeof(detail));
-    *error = text(context, op + " failed with status " + std::to_string(status) + ": " + detail);
+    *error = text(context, called + " failed with status " + std::to_string(status) + ": " + detail);
   }
   return result;
 }
