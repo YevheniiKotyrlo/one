@@ -1053,9 +1053,11 @@ class RuntimeRoot<I, C, H> {
 
   #runConcurrent: Work = (timedOut) => {
     if (this.#lanes & Urgent) this.flushUrgent()
-    // a default render that begins now takes the changed stores with it
-    const beginsDefault = !!(this.#lanes & Default) && this.#work?.lane !== Default
-    if (this.#storeFrame === 'due' && !beginsDefault) {
+    // changed stores wait for a store render under way, which checks them at its end, and go with
+    // a default render that begins now
+    const underWay = this.#work?.lane
+    const beginsDefault = !!(this.#lanes & Default) && underWay !== Default
+    if (this.#storeFrame === 'due' && underWay !== Store && !beginsDefault) {
       this.#storeFrame = null
       this.#scheduleStores(Store)
     }

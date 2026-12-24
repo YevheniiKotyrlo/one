@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useState,
@@ -20,16 +21,23 @@ afterEach(() => {
 const promisesSettled = () => Bun.sleep(0)
 
 // a page on a native host, whose frames go as `tests/frame-updates` finds the host loop's: the frame
-// callbacks and their promises, a task of react's and its promises, the drawing, react's other tasks
+// callbacks and their promises, a task of react's and its promises, the drawing, react's other tasks.
+// `turn` is what a task may render before it yields, and `full` leaves no time for the other tasks
 async function mount(
   page: ReactNode,
-  { saysWhatItsFrameTakes = true, concurrentStoreUpdates = false } = {},
+  {
+    saysWhatItsFrameTakes = true,
+    concurrentStoreUpdates = false,
+    turn = Infinity,
+    full = false,
+  } = {},
 ) {
   const callbacks: FrameRequestCallback[] = []
   const tasks: Work[] = []
   const container = memoryContainer()
   const drawn: string[] = []
   let takesUpdates = false
+  let left = Infinity
   globalThis.requestAnimationFrame = (callback) => callbacks.push(callback)
   if (saysWhatItsFrameTakes) globalThis.__peachFrameTakesUpdates = () => takesUpdates
   const renderer = createRenderer(memoryHost, {
@@ -42,7 +50,7 @@ async function mount(
           if (at !== -1) tasks.splice(at, 1)
         }
       },
-      shouldYield: () => false,
+      shouldYield: () => left-- <= 0,
     },
   })
   const runTask = async () => {
@@ -58,13 +66,14 @@ async function mount(
   await runTasks()
   return async (frames: number) => {
     for (let frame = 0; frame < frames; frame++) {
+      left = turn
       takesUpdates = true
       for (const callback of callbacks.splice(0)) callback(frame * 16)
       await promisesSettled()
       takesUpdates = false
       await runTask()
       drawn.push(textContent(container))
-      await runTasks()
+      if (!full) await runTasks()
     }
     return drawn
   }
@@ -203,4 +212,27 @@ test('a store and a state that change in one frame share its render', async () =
   start((value) => show(value))
   expect(await frames(3)).toEqual(['1:1', '2:2', '3:3'])
   expect(renders).toBe(4)
+})
+
+test('a store that changes in each frame of a slow render is drawn all the same', async () => {
+  const { start, useValue } = tickingStore()
+  const Cell = memo(function Cell({ value }: { value: number }) {
+    return <i>{`${value} `}</i>
+  })
+  function Page() {
+    const value = useValue()
+    return Array.from({ length: 12 }, (_, key) => <Cell key={key} value={value} />)
+  }
+  // a turn holds a third of the page
+  const frames = await mount(<Page />, {
+    concurrentStoreUpdates: true,
+    turn: 25,
+    full: true,
+  })
+  start()
+  const drawn = [...new Set(await frames(40))].map(
+    (page) => new Set(page.trim().split(' ')),
+  )
+  expect(drawn.length).toBeGreaterThan(5)
+  expect(drawn.every((values) => values.size === 1)).toBe(true)
 })
