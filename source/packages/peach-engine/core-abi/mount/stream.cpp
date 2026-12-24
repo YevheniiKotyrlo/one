@@ -104,6 +104,8 @@ struct VisibilityState {
   uint32_t siblingIndex = 0;
   uint32_t emittedDescendants = 0;
   bool culled = false;
+  // culled for where it is, not for being hidden
+  bool far = false;
   bool paintVisible = false;
   bool skippedChildren = false;
   // compact fast-path for fixed full/none clips so culled leaf subtrees allocate no VisibilityWindow
@@ -258,6 +260,7 @@ struct peach_core_impl::LayerStream {
   uint64_t read = 0;
   int paintRoot = -1;
   uint64_t unclippedPass = 1;
+  uint64_t farRevision = 0;
   double scale = 0;
   double width = 0, height = 0;
   bool initialized = false;
@@ -394,6 +397,15 @@ struct peach_core_impl::LayerStream {
       --platformFactCounts[__builtin_ctz(bits)];
     platformFacts.erase(found);
   }
+  // a hidden element has no extent of its own, while a view below it holds what a person did there
+  bool holdsPlatformView(peach_core* core, int slot) const {
+    if (platformFacts.empty()) return false;
+    if (facts(core->table->handle(slot))) return true;
+    for (int child = core->table->integers(slot)[kFirstChild]; child >= 0;
+         child = core->table->integers(child)[kNextSibling])
+      if (holdsPlatformView(core, child)) return true;
+    return false;
+  }
   bool focusedInput(peach_core* core, int slot) const {
     return core->active->focus.slot == slot &&
         ((core->cold[slot].focusFlags & PEACH_FOCUS_TYPED) ||
@@ -406,8 +418,10 @@ struct peach_core_impl::LayerStream {
     const auto& info = core->table->slot(slot);
     const auto& node = core->cold[slot];
     const auto* i = core->table->integers(slot);
-    if (info.state != peach_core_scene::State::live || node.textAttachmentClipped || i[kPaintKind] == kKindSkip)
-      return entry.extent = peach_damage::kNoDamage;
+    if (info.state != peach_core_scene::State::live) return entry.extent = peach_damage::kNoDamage;
+    if (node.textAttachmentClipped || i[kPaintKind] == kKindSkip)
+      return entry.extent = projectPeersOnly && holdsPlatformView(core, slot)
+          ? peach_damage::kFullDamage : peach_damage::kNoDamage;
     if (node.hasMotions() || (node.listRow && listPinned(core, slot)) ||
         (!platformFacts.empty() && facts(core->table->handle(slot))) || focusedInput(core, slot) ||
         i[kTextRole] == kTextAttachment || mountScrollViewport(core, slot, projectPeers) ||
@@ -465,6 +479,9 @@ struct peach_core_impl::LayerStream {
     for (int at = slot; at >= 0 && size_t(at) < visibilityStates.size(); at = visibilityStates[at].parent)
       if (visibilityStates[at].culled) return true;
     return false;
+  }
+  void setFar(int slot, bool far) {
+    if (std::exchange(visibilityStates[slot].far, far) != far) ++farRevision;
   }
   void adjustEmittedDescendants(int parent, int32_t delta) {
     if (!delta) return;
@@ -559,6 +576,7 @@ struct peach_core_impl::LayerStream {
     }
     const bool wasCulled = state.culled;
     state.culled = culled;
+    setFar(slot, culled && hasPaintBounds);
     if ((wasCulled != culled && (entry.emitted || !culled)) || (forceMark && !culled && !entry.emitted))
       mark(slot);
     // a culled, non-emitted subtree whose extent is bounded contains no pinned/full-damage
@@ -584,9 +602,10 @@ struct peach_core_impl::LayerStream {
       return margin;
     }
     const bool childForceMark = forceMark || std::exchange(state.skippedChildren, false);
-    // child placement from a native container starts a new geometry space.
-    const bool nativePlacement = hasPaintBounds &&
-        (facts(core->table->handle(slot)) & uint8_t(LayerPlatformFact::placement));
+    // child placement from a native container starts a new geometry space. a host of views does not
+    // say which of its containers place, so each of them may.
+    const uint8_t placing = projectPeersOnly ? 0xff : uint8_t(LayerPlatformFact::placement);
+    const bool nativePlacement = hasPaintBounds && (facts(core->table->handle(slot)) & placing);
     auto childrenCreateClip = culled ? peach_damage::kNoDamage : nativePlacement ? peach_damage::kFullDamage : createClip;
     auto childrenReclaimClip = culled ? peach_damage::kNoDamage : nativePlacement ? peach_damage::kFullDamage : reclaimClip;
     if (scroll) {
@@ -1606,6 +1625,42 @@ void peach_core_impl::layersTransformChanged(peach_core* core, int slot) {
     });
   }
 }
+bool peach_core_impl::layersNodeFar(peach_core* core, int slot) {
+  const auto* stream = core->active->layerStream;
+  return stream && size_t(slot) < stream->visibilityStates.size() && stream->visibilityStates[slot].far;
+}
+uint64_t peach_core_impl::layersFarRevision(peach_core* core) {
+  const auto* stream = core->active->layerStream;
+  return stream ? stream->farRevision : 0;
+}
+peach_damage::Damage peach_core_impl::layersSight(peach_core* core, int slot, const peach_damage::Damage& sight) {
+  auto* stream = core->active->layerStream;
+  if (!stream || !stream->hasCullState || size_t(slot) >= stream->origins.size()) return peach_damage::kFullDamage;
+  // a platform view may show its children elsewhere than the core lays them out
+  const auto& around = stream->facts(core->table->handle(slot)) ? peach_damage::kFullDamage : sight;
+  if (!mountScrollViewport(core, slot, stream->projectPeers)) return around;
+  // a scroll the frame has not heard of yet, such as a key's, still shows what is mounted
+  constexpr double kAhead = 0.25;
+  const auto* d = core->table->doubles(slot);
+  const double w = d[peach_scene::kWidth], h = d[peach_scene::kHeight];
+  return LayerStream::intersect(around, LayerStream::project(slot, stream->origin(core, slot),
+      -w * kAhead, -h * kAhead, w * (1 + kAhead), h * (1 + kAhead)));
+}
+bool peach_core_impl::layersInSight(peach_core* core, int slot, const peach_damage::Damage& sight) {
+  auto* stream = core->active->layerStream;
+  return sight.full || !stream || size_t(slot) >= std::min(stream->entries.size(), stream->origins.size()) ||
+      LayerStream::intersects(stream->extent(core, slot), sight);
+}
+bool peach_core_impl::layersOutOfSight(peach_core* core, int slot) {
+  std::vector<int> path;
+  for (int at = slot; at >= 0; at = core->table->integers(at)[kParent]) path.push_back(at);
+  auto sight = peach_damage::kFullDamage;
+  for (auto at = path.rbegin(); at != path.rend(); ++at) {
+    if (!layersInSight(core, *at, sight)) return true;
+    sight = layersSight(core, *at, sight);
+  }
+  return false;
+}
 #if defined(__APPLE__)
 bool peach_core_impl::layersNodeCulled(peach_core* core, int slot) {
   const auto* stream = core->active->layerStream;
@@ -2021,6 +2076,7 @@ extern "C" peach_status peach_layers_read(peach_core* core, peach_surface surfac
       } else {
         // detached slots are no longer visited when the last native scroller goes away.
         for (size_t slot = 0; slot < stream.visibilityStates.size(); ++slot) {
+          stream.setFar(int(slot), false);
           const bool wasCulled = std::exchange(stream.visibilityStates[slot].culled, false);
           const bool hadSkipped = std::exchange(stream.visibilityStates[slot].skippedChildren, false);
           if (wasCulled || hadSkipped) {

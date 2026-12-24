@@ -668,7 +668,10 @@ struct Runtime {
       env->GetDoubleArrayRegion(bounds, 0, 4, window);
       env->DeleteLocalRef(bounds);
     } else {
-      if (env->ExceptionCheck() || !peach_core_impl::layersDrawsNode(core, target))
+      if (env->ExceptionCheck()) return JSValueMakeNull(context);
+      const peach_core_impl::SurfaceScope scope(core, surface);
+      if (!scope || (!peach_core_impl::layersDrawsNode(core, target) &&
+          !peach_core_impl::layersOutOfSight(core, peach_core_impl::slotOf(core, target))))
         return JSValueMakeNull(context);
       peach_rect drawn{};
       if (peach_node_bounding_client_rect(core, target, &drawn) != PEACH_OK)
