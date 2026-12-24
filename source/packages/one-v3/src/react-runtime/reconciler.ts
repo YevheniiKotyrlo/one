@@ -22,6 +22,7 @@ import {
   createQueue,
   Default,
   isDefault,
+  laneKind,
   laneRecord,
   otherDefault,
   OtherDefault,
@@ -1032,8 +1033,8 @@ class RuntimeRoot<I, C, H> {
 
   #drop(pass: Pass<I, C, H>) {
     this.#discardDetachedTrees(pass)
-    if (pass.lane & (Store | anyDefault) && this.#drops[pass.lane] < maxDrops)
-      this.#drops[pass.lane]++
+    const kind = laneKind(pass.lane)
+    if (kind & (Store | Default) && this.#drops[kind] < maxDrops) this.#drops[kind]++
   }
 
   #scheduleConcurrent() {
@@ -1200,7 +1201,7 @@ class RuntimeRoot<I, C, H> {
           let over = !!(this.#lanes & Urgent)
           if (!over && overtime > 0) overtime--
           else if (!over && this.options.scheduler.shouldYield(ranAppCode)) {
-            if (overtime < 0) overtime = worked * (2 ** this.#drops[lane] - 1)
+            if (overtime < 0) overtime = worked * (2 ** this.#drops[laneKind(lane)] - 1)
             over = overtime === 0
           }
           if (over) {
@@ -1399,7 +1400,8 @@ class RuntimeRoot<I, C, H> {
           this.#storeRetries.delete(owner)
         }
       if (this.#staleLane === lane) this.#staleLane = 0
-      if (this.#drops[lane]) this.#drops[lane]--
+      const kind = laneKind(lane)
+      if (this.#drops[kind]) this.#drops[kind]--
       let journaled = false
       let causes = 0
       const timing = pass.timing
@@ -1551,7 +1553,7 @@ class RuntimeRoot<I, C, H> {
     const context = source !== fiber && pass.trace!.contextReaders?.has(fiber.owner)
     pass.trace!.renders.set(fiber, {
       name: componentName(fiber.type) ?? componentName(type) ?? 'Anonymous',
-      lane: isDefault(pass.lane) ? Default : pass.lane,
+      lane: laneKind(pass.lane),
       hook: context ? 'useContext' : (cause?.hook ?? null),
       trigger: context ? 'context' : (cause?.trigger ?? 'render'),
       interaction: cause?.interaction ?? false,

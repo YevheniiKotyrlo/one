@@ -1694,8 +1694,11 @@ for (const native of [false, true])
     }
     page.show(<Page />)
     const setSteps = show
-    for (let step = 1; step <= 60; step++) page.frame(() => setSteps(step))
+    const turns: number[] = []
+    for (let step = 1; step <= 60; step++) turns.push(page.frame(() => setSteps(step)))
     expect(page.commits.length).toBeGreaterThan(10)
+    // and no turn gets longer for it
+    expect(Math.max(...turns)).toBeLessThan(7)
     while (!page.idle()) page.frame()
     // the page and what follows it take each state together
     const steps = page.commits.map((commit) => new Set(commit.split(' ')))
