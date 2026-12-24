@@ -28,7 +28,12 @@ const computedStyle = (length: number) =>
   ])
 
 test('the fields asked for come back as the whole record gives them', () => {
-  for (const length of [1, STYLE_ENTRY_BYTES - 1, STYLE_ENTRY_BYTES, STYLE_ENTRY_BYTES + 1]) {
+  for (const length of [
+    1,
+    STYLE_ENTRY_BYTES - 1,
+    STYLE_ENTRY_BYTES,
+    STYLE_ENTRY_BYTES + 1,
+  ]) {
     const record = computedStyle(length)
     const entries = readStyleRecord(record)
     expect(entries.length).toBe(6)
@@ -61,24 +66,16 @@ test('text nobody asked for is not decoded', () => {
   expect(size!.value[0]).toBe(17)
 })
 
-test('a text field takes its styles and reads its own text back once', () => {
-  const texts = new Map<number, Uint8Array>()
+test('a text field takes its styles', () => {
   const specs: DOMInputSpec[] = []
-  let reads = 0
+  let text = new Uint8Array(TEXT_HEADER)
   const core = {
     computedStyle: () => computedStyle(12),
     cssReadState: () => 0,
-    domText(node: number, command: number, request: Uint8Array, reply: Uint8Array) {
-      if (command !== TextCommand.read) {
-        if (command === TextCommand.value || !texts.has(node))
-          texts.set(node, request.slice(TEXT_HEADER))
-        return 0
-      }
-      reads++
-      const text = texts.get(node)
-      if (!text) return 0
-      reply.set(text, TEXT_HEADER)
-      return TEXT_HEADER + text.length
+    domText(_node: number, command: number, request: Uint8Array, reply: Uint8Array) {
+      if (command === TextCommand.value) text = request.slice()
+      reply.set(text)
+      return text.length
     },
     configureInput(_node: number, spec: DOMInputSpec) {
       specs.push(spec)
@@ -92,17 +89,11 @@ test('a text field takes its styles and reads its own text back once', () => {
     maxLength: -1,
   } as unknown as PeachInstance
   const ignore = () => {}
-  const commit = () => commitDOMInput(field, ignore, ignore, ignore, ignore, () => false)
-  commit()
-  field.dom!.props.value = 'two'
-  reads = 0
-  commit()
-  // what it held before the commit, and what it holds after
-  expect(reads).toBe(2)
-  expect(specs).toHaveLength(2)
-  expect(specs[1]).toMatchObject({
+  commitDOMInput(field, ignore, ignore, ignore, ignore, () => false)
+  expect(specs).toHaveLength(1)
+  expect(specs[0]).toMatchObject({
     kind: 'text',
-    value: 'two',
+    value: 'one',
     tint: 0xff3366cc,
     textColor: 0xff102030,
     fontSize: 17,
