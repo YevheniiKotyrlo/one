@@ -45,12 +45,11 @@ function createCore() {
       if (!core.open) core.layouts++
     },
     cssReadState: (node: number) => states.get(node) ?? 0,
+    // every command answers with the text it leaves the field
     domText(node: number, command: number, request: Uint8Array, reply: Uint8Array) {
-      if (command !== TextCommand.read) {
-        if (command === TextCommand.value || !texts.has(node))
-          texts.set(node, request.slice(TEXT_HEADER))
-        return 0
-      }
+      const configures = command === TextCommand.configure && !texts.has(node)
+      if (configures || command === TextCommand.value)
+        texts.set(node, request.slice(TEXT_HEADER))
       const text = texts.get(node)
       if (!text) return 0
       const length = TEXT_HEADER + text.length
