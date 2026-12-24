@@ -48,6 +48,8 @@ final class PeachEditText extends EditText {
   private final EventListener events;
   private final LongPredicate canStartTouch;
   private final Runnable takeTouch;
+  // gives the field what it went without while nobody saw it
+  private final Runnable catchUp;
   private final int touchSlop;
   private float pressX, pressY;
   private boolean dragged;
@@ -117,12 +119,13 @@ final class PeachEditText extends EditText {
   }
 
   PeachEditText(Context context, long node, EventListener events, LongPredicate canStartTouch,
-      Runnable takeTouch) {
+      Runnable takeTouch, Runnable catchUp) {
     super(context);
     this.node = node;
     this.events = events;
     this.canStartTouch = canStartTouch;
     this.takeTouch = takeTouch;
+    this.catchUp = catchUp;
     touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
     domEdits = this::filterDOMEdit;
     addTextChangedListener(new TextWatcher() {
@@ -367,6 +370,7 @@ final class PeachEditText extends EditText {
   }
 
   @Override protected void onFocusChanged(boolean focused, int direction, Rect previous) {
+    if (focused) catchUp.run();
     visited |= focused;
     super.onFocusChanged(focused, direction, previous);
   }
