@@ -35,7 +35,6 @@ import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.view.animation.DecelerateInterpolator;
-import android.widget.CompoundButton;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -833,8 +832,9 @@ public final class PeachMount {
   private boolean publishedAccessibilityClient;
 
   private <T> void putViewProperties(LongSparseArray<T> registry, long handle, T value) {
+    // a node keeps its type of view while its properties change
+    if (registry.get(handle) == null) viewTypesChanged = true;
     registry.put(handle, value);
-    viewTypesChanged = true;
     touched.add(handle);
   }
 
@@ -926,13 +926,13 @@ public final class PeachMount {
     partialPublish = canDiff;
     needsFullPublish = false;
     int status = publish(core, surface, accessibility, publishedState, canDiff, propertiesChanged,
-        forced, drawnScopes, published);
+        forced, checkViewTypes ? fieldHandles() : null, drawnScopes, published);
     if (status == MOUNT_PARTIAL && needsFullPublish) {
       // a replaced view lost the children this pass did not send
       revision++;
       staleHandles.clear();
       partialPublish = false;
-      status = publish(core, surface, accessibility, publishedState, false, true, null,
+      status = publish(core, surface, accessibility, publishedState, false, true, null, null,
           drawnScopes, published);
     }
     partialPublish = false;
@@ -1022,16 +1022,24 @@ public final class PeachMount {
     for (long handle : handles) staleHandles.add(handle);
   }
 
-  // java also reads these nodes from the core or places their children by call order
+  // the nodes whose children java places by call order, and those with new properties
   private long[] forcedHandles() {
-    LongSparseArray<?>[] registries = {inputProps, selectProps, dateInputProps, rangeInputProps, checkableProps,
-        pagerProps, composeProps};
+    long[] placing = handles(pagerProps, composeProps);
     int count = touched.getSize();
+    if (placing.length + count == 0) return null;
+    long[] handles = Arrays.copyOf(placing, placing.length + count);
+    for (int index = 0; index < count; index++) handles[placing.length + index] = touched.get(index);
+    return handles;
+  }
+
+  // the nodes whose text java lays out inside their content box
+  private long[] fieldHandles() { return handles(inputProps, selectProps, dateInputProps); }
+
+  private static long[] handles(LongSparseArray<?>... registries) {
+    int count = 0;
     for (LongSparseArray<?> registry : registries) count += registry.size();
-    if (count == 0) return null;
     long[] handles = new long[count];
     int next = 0;
-    for (int index = 0; index < touched.getSize(); index++) handles[next++] = touched.get(index);
     for (LongSparseArray<?> registry : registries)
       for (int index = 0; index < registry.size(); index++) handles[next++] = registry.keyAt(index);
     return handles;
@@ -1085,7 +1093,7 @@ public final class PeachMount {
 
   private native int publish(long core, int surface, boolean accessibility, long[] publishedState,
                              boolean canDiff, boolean propertiesChanged, long[] forced,
-                             boolean drawnScopes, long published);
+                             long[] fields, boolean drawnScopes, long published);
   private static native long createPublished();
   private static native void releasePublished(long published);
 
@@ -1898,13 +1906,22 @@ public final class PeachMount {
     }
   }
 
+  // a mounted control takes new properties itself, so its node has nothing to send in the next frame
+  private <T, V extends View> void configureControl(LongSparseArray<T> registry, long handle, T props,
+                                                    Class<V> type, BiConsumer<V, T> configure) {
+    View view = view(handle);
+    if (registry.get(handle) != null && type.isInstance(view)) {
+      registry.put(handle, props);
+      configure.accept(type.cast(view), props);
+      return;
+    }
+    putViewProperties(registry, handle, props);
+    viewTypesChanged = true;
+  }
+
   void configureInput(long handle, String json) {
     try {
-      JSONObject props = new JSONObject(json);
-      putViewProperties(inputProps, handle, props);
-      Node node = nodes.get(handle);
-      if (node != null && node.view instanceof PeachEditText)
-        ((PeachEditText) node.view).configure(props);
+      configureControl(inputProps, handle, new JSONObject(json), PeachEditText.class, PeachEditText::configure);
     } catch (JSONException exception) {
       throw new IllegalArgumentException("Invalid Android text input props", exception);
     }
@@ -1912,24 +1929,21 @@ public final class PeachMount {
 
   void configureDateInput(long handle, byte[] bytes) {
     PeachContainerRecord record = new PeachContainerRecord(bytes);
-    View view = view(handle);
     if (record.flag()) {
-      PeachDOMDateInput.Props props = new PeachDOMDateInput.Props(record);
-      putViewProperties(dateInputProps, handle, props);
-      if (view instanceof PeachDOMDateInput) ((PeachDOMDateInput) view).configure(props);
+      configureControl(dateInputProps, handle, new PeachDOMDateInput.Props(record),
+          PeachDOMDateInput.class, PeachDOMDateInput::configure);
     } else {
       removeViewProperties(dateInputProps, handle);
+      View view = view(handle);
       if (view instanceof PeachDOMDateInput) ((PeachDOMDateInput) view).close();
     }
   }
 
   void configureRangeInput(long handle, byte[] bytes) {
     PeachContainerRecord record = new PeachContainerRecord(bytes);
-    View view = view(handle);
     if (record.flag()) {
-      PeachDOMRangeInput.Props props = new PeachDOMRangeInput.Props(record);
-      putViewProperties(rangeInputProps, handle, props);
-      if (view instanceof PeachDOMRangeInput) ((PeachDOMRangeInput) view).configure(props);
+      configureControl(rangeInputProps, handle, new PeachDOMRangeInput.Props(record),
+          PeachDOMRangeInput.class, PeachDOMRangeInput::configure);
     } else removeViewProperties(rangeInputProps, handle);
   }
 
@@ -1937,22 +1951,18 @@ public final class PeachMount {
     PeachContainerRecord record = new PeachContainerRecord(bytes);
     if (record.flag()) {
       PeachDOMCheckable.Props props = new PeachDOMCheckable.Props(record);
-      putViewProperties(checkableProps, handle, props);
-      View view = view(handle);
-      if (view instanceof CompoundButton && PeachDOMCheckable.shows(view, props))
-        PeachDOMCheckable.configure((CompoundButton) view, props);
+      configureControl(checkableProps, handle, props, PeachDOMCheckable.type(props), PeachDOMCheckable::configure);
     } else removeViewProperties(checkableProps, handle);
   }
 
   void configureSelect(long handle, byte[] bytes) {
     PeachContainerRecord record = new PeachContainerRecord(bytes);
-    View view = view(handle);
     if (record.flag()) {
-      PeachDOMSelect.Props props = new PeachDOMSelect.Props(record);
-      putViewProperties(selectProps, handle, props);
-      if (view instanceof PeachDOMSelect) ((PeachDOMSelect) view).configure(props);
+      configureControl(selectProps, handle, new PeachDOMSelect.Props(record),
+          PeachDOMSelect.class, PeachDOMSelect::configure);
     } else {
       removeViewProperties(selectProps, handle);
+      View view = view(handle);
       if (view instanceof PeachDOMSelect) ((PeachDOMSelect) view).close();
     }
   }
