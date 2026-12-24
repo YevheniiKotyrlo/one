@@ -133,6 +133,18 @@ PEACH_MARKED_TEXT_METHODS
 }
 @end
 
+// the blocks unicode keeps for the scripts read from right to left, and the marks that turn a text
+static NSCharacterSet* PeachRightToLeftCharacters() {
+  static NSCharacterSet* const characters = [] {
+    NSMutableCharacterSet* set = [NSMutableCharacterSet characterSetWithCharactersInString:@"\u200f\u202b\u202e\u2067"];
+    for (const NSRange block : {NSMakeRange(0x590, 0x370), NSMakeRange(0xFB1D, 0x2E3), NSMakeRange(0xFE70, 0x90),
+                                NSMakeRange(0x10800, 0x800), NSMakeRange(0x1E800, 0x800)})
+      [set addCharactersInRange:block];
+    return [set copy];
+  }();
+  return characters;
+}
+
 // uikit lays each text it is given out in an editor, with a caret and a selection, though nobody is in the field.
 // a label draws the text of a field at rest, and the editor takes it once somebody comes to it
 @interface PeachTextareaField : UITextField
@@ -150,6 +162,12 @@ PEACH_MARKED_TEXT_METHODS
 }
 PEACH_MARKED_TEXT_METHODS
 - (void)rest:(NSString*)text {
+  // the editor puts a text on the side its own first letter reads from, a label on the interface's
+  if (self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ||
+      [text rangeOfCharacterFromSet:PeachRightToLeftCharacters()].length) {
+    self.text = text;
+    return;
+  }
   if (!_label) {
     _label = [[UILabel alloc] initWithFrame:[self textRectForBounds:self.bounds]];
     _label.isAccessibilityElement = NO;
