@@ -117,8 +117,8 @@ bool loopAnimating(Loop* loop);
 // app thread
 bool loopNextFrame(Loop* loop, double* nowSec, double* targetSec, double* intervalSec);
 
-// the display link may supply its refresh interval, which remains valid across missed ticks
-void loopFrame(Loop* loop, double displayTimeMs, double refreshIntervalMs = 0);
+// every host names its display's refresh interval, which holds across missed ticks, or 0 for a frame no display asked for
+void loopFrame(Loop* loop, double displayTimeMs, double refreshIntervalMs);
 // runs bun_embed_run_entry inside AppPhase::Runtime so callbacks during boot cannot re-enter bun_embed_tick
 int loopRunEntry(Loop* loop, JSValueRef* exception);
 // from the runtime wake: drains bun and reschedules its next timeout.
