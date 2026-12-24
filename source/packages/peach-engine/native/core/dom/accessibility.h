@@ -2,6 +2,7 @@
 
 #include "host.h"
 #include "../peach_core_accessibility.h"
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -16,6 +17,39 @@ struct InteractionTag {
 // data-one-id and data-one-ignore by slot
 using InteractionTags = std::unordered_map<int32_t, InteractionTag>;
 
+// the elements that name a tree's others, by the id they are found by
+struct AccessibilityIndex {
+  // the tree a part was read from
+  struct Reading {
+    int root = -1;
+    uint64_t topology = 0, records = 0;
+    bool operator==(const Reading&) const = default;
+  };
+  struct Match {
+    // in the tree's order
+    std::vector<peach_node> nodes;
+    // the walk of this tree that finds them
+    uint32_t walk = 0;
+    // whether a control asked for the id in this tree
+    bool asked = false;
+  };
+  struct Hash {
+    using is_transparent = void;
+    size_t operator()(std::string_view id) const { return std::hash<std::string_view>{}(id); }
+  };
+  using Matches = std::unordered_map<std::string, Match, Hash, std::equal_to<>>;
+  struct Part {
+    Reading read;
+    Matches byID;
+    // of the ids asked for
+    uint64_t marks = 0;
+    // of this tree
+    uint32_t walks = 0;
+  };
+  // the elements with an id, and the labels for one
+  Part ids, labels;
+};
+
 // a scene-table host adds each node's accessibility record and paragraph text
 // to the tree facts
 class AccessibilityHost : public DomTree {
@@ -27,6 +61,10 @@ class AccessibilityHost : public DomTree {
   virtual bool paragraph(int slot, std::string_view& text) const = 0;
   // queues the accessibility action event for the node
   virtual void performed(peach_node node, uint32_t action) = 0;
+  // kept between reads. the revisions change with the tree and with any node's record
+  virtual AccessibilityIndex& index() const = 0;
+  virtual uint64_t topologyRevision() const = 0;
+  virtual uint64_t accessibilityRevision() const = 0;
 };
 
 // each takes a live slot (peach_core_accessibility.h)
