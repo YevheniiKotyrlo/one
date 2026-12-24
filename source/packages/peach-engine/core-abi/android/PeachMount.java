@@ -626,12 +626,17 @@ public final class PeachMount {
       report(PeachActivity.SCROLL_DRAG_BEGAN);
     }
 
+    // a moving view takes its step for the frame and is asked again as it draws it. a second step would
+    // move it on, since some of android's scrollers smooth the times they are asked at
+    boolean stepsNow() {
+      long time = AnimationUtils.currentAnimationTimeMillis();
+      if (time == stepped) return false;
+      stepped = time;
+      return true;
+    }
+
     void step(View view) {
       if (coast == null) return;
-      // a moving view steps once for the frame and again as it draws it
-      long time = AnimationUtils.currentAnimationTimeMillis();
-      if (time == stepped) return;
-      stepped = time;
       boolean running = coast.computeScrollOffset();
       if (gliding) view.scrollTo(horizontal ? coast.getCurrX() : 0, horizontal ? 0 : coast.getCurrX());
       int position = horizontal ? view.getScrollX() : view.getScrollY();
@@ -1206,6 +1211,7 @@ public final class PeachMount {
           }
 
           @Override public void computeScroll() {
+            if (!drag.stepsNow()) return;
             super.computeScroll();
             drag.step(this);
           }
@@ -1309,6 +1315,7 @@ public final class PeachMount {
           }
 
           @Override public void computeScroll() {
+            if (!drag.stepsNow()) return;
             super.computeScroll();
             drag.step(this);
           }
