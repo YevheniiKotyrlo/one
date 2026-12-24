@@ -27,6 +27,11 @@ public final class Path {
     shaped++;
     RectF box = new RectF(rect);
     float[] corners = radii.clone();
+    // radii that overlap on a side shrink by one factor, as Skia has them
+    float scale = Math.min(1, Math.min(
+        Math.min(box.width() / (corners[0] + corners[2]), box.width() / (corners[4] + corners[6])),
+        Math.min(box.height() / (corners[3] + corners[5]), box.height() / (corners[1] + corners[7]))));
+    for (int at = 0; at < corners.length; at++) corners[at] *= scale;
     contours.add((x, y, outset) -> {
       double left = box.left - outset, top = box.top - outset, right = box.right + outset, bottom = box.bottom + outset;
       if (x <= left || x >= right || y <= top || y >= bottom) return false;
