@@ -14,6 +14,7 @@
 #include "../../native/composite/layer_types.h"
 #include "../../native/core/resources.h"
 #include "../../native/core/vector/picture.h"
+#include "../../native/layout/layout.h"
 #include "../paint/svg_images.h"
 #include "../../native/paint/walk_order.h"
 #include "../../native/scene_table.h"
@@ -40,7 +41,7 @@ constexpr jint kMountUnchanged = -1;
 // only nodes whose published record changed reached java
 constexpr jint kMountPartial = -2;
 using MountState = std::array<jlong, 8>;
-using MountRecord = std::array<uint64_t, 55>;
+using MountRecord = std::array<uint64_t, 59>;
 
 // what java last received for each node, so an unchanged node costs no jni call
 struct Published {
@@ -50,8 +51,18 @@ struct Published {
     jint nextChild = 0;
   };
   std::unordered_map<jlong, Entry> nodes;
+  // the nodes whose text java lays out inside their content box
+  std::unordered_set<jlong> fields;
   uint32_t pass = 0;
 };
+
+// false when java threw
+bool readHandles(JNIEnv* env, jlongArray handles, std::unordered_set<jlong>& out) {
+  std::vector<jlong> values(handles ? env->GetArrayLength(handles) : 0);
+  if (!values.empty()) env->GetLongArrayRegion(handles, 0, values.size(), values.data());
+  out = {values.begin(), values.end()};
+  return !env->ExceptionCheck();
+}
 
 struct Mount {
   JNIEnv* env;
@@ -62,7 +73,7 @@ struct Mount {
   bool drawnScopes;
   Published& published;
   bool partial;
-  // java reads more than the record for these nodes, and places their children by call order
+  // java has new properties for these nodes, or places their children by call order
   const std::unordered_set<jlong>& forced;
   jint nextRootChild = 0;
 };
@@ -152,6 +163,9 @@ void visit(void* user, const peach_mount_node* node) {
     size_t length;
     peach_vector_read(mount.core, node->node, &bytes, &length, &vectorRevision);
   }
+  double contentInsets[4]{};
+  if (mount.published.fields.contains(handle) && peach_layout::holdsNode(slot))
+    peach_layout::contentInsets(slot, contentInsets, nullptr);
   MountRecord record;
   size_t field = 0;
   const auto put = [&](auto value) {
@@ -171,6 +185,7 @@ void visit(void* user, const peach_mount_node* node) {
   for (int i = 0; i < 4; ++i) put(node->corner_radii[i]);
   put(outline.width); put(outline.offset); put(outlineColor); put(outline.style);
   put(drawn); put(hidden); put(contentWidth); put(contentHeight); put(textRevision); put(textPaintRevision); put(vectorRevision);
+  for (const double inset : contentInsets) put(inset);
   auto& entry = nodes[handle];
   const bool changed = entry.pass == 0 || entry.record != record;
   if (changed) entry.record = record;
@@ -226,10 +241,11 @@ extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachMount_releasePublishe
 
 // canDiff says java still holds every view it was last sent. forced lists nodes java must see
 // whenever it publishes; propertiesChanged says some of them changed since the last publish.
+// fields lists the nodes java lays text out in, null when they are those of the last publish.
 extern "C" JNIEXPORT jint JNICALL Java_dev_peach_core_PeachMount_publish(
     JNIEnv* env, jobject view, jlong core, jint surface, jboolean accessibility,
     jlongArray publishedState, jboolean canDiff, jboolean propertiesChanged, jlongArray forcedHandles,
-    jboolean drawnScopes,
+    jlongArray fieldHandles, jboolean drawnScopes,
     jlong publishedHandle) {
   auto* instance = reinterpret_cast<peach_core*>(core);
   auto& published = *reinterpret_cast<Published*>(publishedHandle);
@@ -248,13 +264,8 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_peach_core_PeachMount_publish(
       static_cast<jlong>(active.device.dark), static_cast<jlong>(selectingText),
       static_cast<jlong>(active.mountAppearanceGeneration)};
   std::unordered_set<jlong> forced;
-  if (forcedHandles) {
-    const auto count = env->GetArrayLength(forcedHandles);
-    std::vector<jlong> handles(count);
-    if (count) env->GetLongArrayRegion(forcedHandles, 0, count, handles.data());
-    if (env->ExceptionCheck()) return PEACH_E_HOST;
-    forced.insert(handles.begin(), handles.end());
-  }
+  if (!readHandles(env, forcedHandles, forced)) return PEACH_E_HOST;
+  if (fieldHandles && !readHandles(env, fieldHandles, published.fields)) return PEACH_E_HOST;
   bool partial = false;
   if (canDiff && !selectingText) {
     MountState previous;
@@ -287,6 +298,7 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_peach_core_PeachMount_publish(
       continue;
     }
     if (partial) gone.push_back(entry->first);
+    published.fields.erase(entry->first);
     entry = published.nodes.erase(entry);
   }
   if (!gone.empty()) {

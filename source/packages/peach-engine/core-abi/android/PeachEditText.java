@@ -7,6 +7,7 @@ import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.text.Editable;
@@ -509,7 +510,12 @@ final class PeachEditText extends EditText {
     if (props.has("accessibilityLabel")) setContentDescription(props.optString("accessibilityLabel"));
     int type = inputType(props, multiline);
     if (readOnly) setKeyListener(null);
-    else if (getInputType() != type || getKeyListener() == null) setInputType(type);
+    else if (getInputType() != type || getKeyListener() == null) {
+      // a change to or from a password would bring a typeface of its own
+      Typeface typeface = getTypeface();
+      setInputType(type);
+      setTypeface(typeface);
+    }
     if (isDOMInput() && multiline)
       setGravity((getGravity() & ~Gravity.VERTICAL_GRAVITY_MASK) | Gravity.TOP);
     setEnabled(editable);
