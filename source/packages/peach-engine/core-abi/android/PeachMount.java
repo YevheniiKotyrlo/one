@@ -545,6 +545,7 @@ public final class PeachMount {
     boolean hidden;
     long backgroundRevision;
     double backgroundWidth, backgroundHeight;
+    float backgroundBlur;
     PeachBackground background;
     ViewFeedback systemButton;
     int systemButtonRevision;
@@ -2653,16 +2654,25 @@ public final class PeachMount {
     view.setAlpha(opacity);
     boolean styledBackground = radii != null || backgroundRevision != 0
         || (outlineWidth > 0 && Color.alpha(outlineColor) > 0);
-    if (styledBackground != (node.background != null) || backgroundRevision != node.backgroundRevision
-        || (backgroundRevision != 0 && (width != node.backgroundWidth || height != node.backgroundHeight))) {
+    if (styledBackground != (node.background != null)) {
       if (node.background != null) node.background.end();
-      node.background = styledBackground ? PeachBackground.create(core, handle, backgroundRevision != 0,
-          metrics.density, zoom(node), images, imageLoader) : null;
-      if (node.background != null) node.background.setBounds(0, 0, pixelWidth, pixelHeight);
+      node.background = styledBackground ? new PeachBackground() : null;
+    }
+    if (backgroundRevision != node.backgroundRevision
+        || (backgroundRevision != 0 && (width != node.backgroundWidth || height != node.backgroundHeight))) {
+      if (node.background != null) {
+        // the view would give it its bounds only as it draws, and a picture is decoded for them
+        node.background.setBounds(0, 0, pixelWidth, pixelHeight);
+        node.background.setLayers(backgroundRevision != 0 ? PeachBackground.read(core, handle) : null,
+            metrics.density, zoom(node), images, imageLoader);
+      }
       // hwui turns a blur effect's radius into the sigma 0.57735 * radius + 0.5
       float sigma = backgroundRevision != 0 ? (float) PeachBackground.blur(core, handle) * metrics.density : 0;
-      view.setRenderEffect(sigma > 0.5f ? RenderEffect.createBlurEffect((sigma - 0.5f) / 0.57735f,
-          (sigma - 0.5f) / 0.57735f, Shader.TileMode.DECAL) : null);
+      if (sigma != node.backgroundBlur) {
+        node.backgroundBlur = sigma;
+        view.setRenderEffect(sigma > 0.5f ? RenderEffect.createBlurEffect((sigma - 0.5f) / 0.57735f,
+            (sigma - 0.5f) / 0.57735f, Shader.TileMode.DECAL) : null);
+      }
       node.backgroundRevision = backgroundRevision;
       node.backgroundWidth = width;
       node.backgroundHeight = height;
