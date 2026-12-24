@@ -3417,7 +3417,7 @@ struct CoreListHost final : peach::list::Host {
       if ((sel.anchor.node && inSubtree(slotOf(core, sel.anchor.node))) ||
           (sel.focus.node && inSubtree(slotOf(core, sel.focus.node))))
         textSelectionSet(core, core->active->surface, {}, {});
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
       std::vector<int> stack{row};
       while (!stack.empty()) {
         const int slot = stack.back();

@@ -135,6 +135,7 @@ void visit(void* user, const peach_mount_node* node) {
   const double contentWidth = extends ? peach_core_impl::scrollContentExtent(mount.core, slot, true) : 0.;
   const double contentHeight = extends ? peach_core_impl::scrollContentExtent(mount.core, slot, false) : 0.;
   const bool pixelated = image.resource && peach_core_impl::imagePixelated(mount.core, node->node);
+  const bool recycled = image.resource && peach_core_impl::takeImageReset(mount.core, node->node);
   const auto handle = static_cast<jlong>(node->node);
   const auto parentKey = static_cast<jlong>(parentHandle);
   auto& nodes = mount.published.nodes;
@@ -203,7 +204,7 @@ void visit(void* user, const peach_mount_node* node) {
       static_cast<jint>(semantic.flags), static_cast<jint>(node->interface_style),
       x, frame.y, frame.width, frame.height, node->opacity,
       color(node->background), color(node->color), node->font_size, weight,
-      static_cast<jboolean>(node->clips != 0), static_cast<jint>(image.resource),
+      static_cast<jboolean>(node->clips != 0), static_cast<jint>(image.resource), static_cast<jboolean>(recycled),
       static_cast<jboolean>(pixelated), static_cast<jboolean>(image.repeat),
       place.x, place.y, place.width, place.height, transform,
       static_cast<jlong>(node->background_revision), node->scroll_shift, node->scroll_anchor_threshold,
@@ -265,7 +266,7 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_peach_core_PeachMount_publish(
     partial = std::equal(state.begin() + 3, state.end(), previous.begin() + 3);
   }
   const auto type = env->GetObjectClass(view);
-  const auto node = env->GetMethodID(type, "node", "(JJIZIIIDDDDFIIFIZIZZDDDD[FJDDDDJ[FFFIIZZDDI)V");
+  const auto node = env->GetMethodID(type, "node", "(JJIZIIIDDDDFIIFIZIZZZDDDD[FJDDDDJ[FFFIIZZDDI)V");
   const auto removed = env->GetMethodID(type, "removed", "([J)V");
   env->DeleteLocalRef(type);
   if (!node || !removed) return PEACH_E_HOST;
