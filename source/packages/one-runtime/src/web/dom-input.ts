@@ -1,5 +1,5 @@
 import { styleField } from '../core/style/schema'
-import { domControlTint, domTextColor } from '../core/web/dom-color'
+import { controlColors, domControlTint, domTextColor } from '../core/web/dom-color'
 import {
   dateComponents,
   formatDateInput,
@@ -8,7 +8,7 @@ import {
 } from '../core/web/dom-input-date'
 import { domControlName } from '../core/web/dom-name'
 import { pseudoStates } from '../core/web/pcssContract'
-import { readStyleRecord } from './client'
+import { readStyleFields } from './client'
 import { batchDOMStates, domDisabled, setDOMState } from './dom-state'
 import {
   readDOMText,
@@ -26,6 +26,7 @@ const APPEARANCE = styleField('appearance')
 const APPEARANCE_NONE = 1
 const FONT_SIZE = styleField('fontSize')
 const LINE_HEIGHT = styleField('lineHeight')
+const INPUT_STYLES = new Set([...controlColors, APPEARANCE, FONT_SIZE, LINE_HEIGHT])
 
 const textInputTypes = [
   'text',
@@ -388,6 +389,7 @@ export function commitDOMInput(
           selectionRevision: 0,
         }
   const disabled = domDisabled(instance)
+  let field: ReturnType<typeof readDOMText>
   if (isTextInput(type)) {
     const flags =
       (type !== 'email' && type !== 'number' ? TextFlag.selectable : 0) |
@@ -406,17 +408,17 @@ export function commitDOMInput(
     )
     if (props.value !== undefined)
       writeDOMText(instance, TextCommand.value, String(props.value))
-    const text = readDOMText(instance)
-    if (text) {
-      if (before !== undefined && text.value !== before) state.selectionRevision++
-      state.value = text.value
+    field = readDOMText(instance)
+    if (field) {
+      if (before !== undefined && field.value !== before) state.selectionRevision++
+      state.value = field.value
     }
   }
   const hasControl =
     !isHiddenFormProxyInput(props) &&
     ((multiline && !!core.configureTextarea) || hasNativeDOMInput(core, type))
   const computed = hasControl && core.computedStyle?.(instance.node)
-  const entries = computed ? readStyleRecord(computed) : undefined
+  const entries = computed ? readStyleFields(computed, INPUT_STYLES) : undefined
   // the page draws its own checkbox or radio
   const nativeInput =
     hasControl &&
@@ -483,7 +485,6 @@ export function commitDOMInput(
   } else if (type === 'color') {
     spec = { ...common, kind: 'color', value: colorInput(props.value ?? state.value) }
   } else {
-    const field = readDOMText(instance)
     const offset = Number(props['data-one-keyboard-dismiss-offset'])
     spec = {
       ...common,
