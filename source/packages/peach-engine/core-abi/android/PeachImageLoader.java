@@ -1,17 +1,16 @@
 package dev.peach.core;
 
 import android.content.Context;
-import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
-import android.graphics.drawable.Animatable;
-import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.util.Base64;
+import android.util.DisplayMetrics;
 import android.util.LruCache;
 import android.util.SparseArray;
 import java.io.ByteArrayInputStream;
@@ -19,11 +18,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -31,7 +34,12 @@ import java.util.function.Consumer;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+// fetches an app's images, and decodes each at the size it is shown
 final class PeachImageLoader {
+  private static final int KEPT_SOURCES = 16 * 1024 * 1024;
+  // the most pixels a picture is decoded to. android refuses to draw one of a little more
+  private static final double MOST = 4096 * 4096;
+
   interface Listener {
     void finish(int request, int width, int height, String error);
   }
@@ -40,120 +48,273 @@ final class PeachImageLoader {
     T run(InputStream input) throws IOException;
   }
 
+  // an image as it was fetched, with the size of its own
   static final class Picture {
-    final int width;
-    final int height;
-    final int bytes;
-    final Bitmap bitmap;
-    private final Drawable.ConstantState still;
-    private final ImageDecoder.Source source;
-    private Drawable prepared;
+    final String source;
+    final byte[] encoded;
+    final int width, height;
+    // one with frames, which each element plays on its own
+    final boolean animated;
+    // one the core parses and draws, since android cannot decode it
+    final boolean svg;
+    // the bitmap decoded last, which a new element shows until it has its own
+    private WeakReference<Bitmap> latest = new WeakReference<>(null);
 
-    Picture(Drawable drawable, ImageDecoder.Source source, int encodedBytes) {
-      width = drawable.getIntrinsicWidth();
-      height = drawable.getIntrinsicHeight();
-      bitmap = drawable instanceof BitmapDrawable ? ((BitmapDrawable) drawable).getBitmap() : null;
-      still = drawable instanceof Animatable ? null : drawable.getConstantState();
-      this.source = still == null ? source : null;
-      prepared = still == null ? drawable : null;
-      bytes = (int) Math.min(Integer.MAX_VALUE, 4L * width * height
-          + (still == null ? encodedBytes : 0));
-    }
-
-    Drawable take() {
-      if (still != null) return still.newDrawable().mutate();
-      Drawable drawable = prepared;
-      prepared = null;
-      return drawable;
+    Picture(String source, byte[] encoded, int width, int height, boolean animated, boolean svg) {
+      this.source = source;
+      this.encoded = encoded;
+      this.width = width;
+      this.height = height;
+      this.animated = animated;
+      this.svg = svg;
     }
   }
 
+  // what a resource takes from its load. no picture when neither android nor the core can read the bytes
   static final class LoadedPicture {
     final Picture picture;
     final byte[] encoded;
-    // an svg android cannot decode, parsed for the core, which owns it once imageReady returns
+    // an svg's parse, which the core owns once imageReady returns
     final long svg;
 
     LoadedPicture(Picture picture, byte[] encoded, long svg) {
       this.picture = picture;
       this.svg = svg;
-      this.encoded = picture != null && picture.bitmap == null ? null : encoded;
+      this.encoded = picture != null && picture.animated ? null : encoded;
+    }
+
+    // for a caller with no use for the parse
+    Picture dropParse() {
+      if (svg != 0) PeachVector.releaseSvg(svg);
+      return picture;
+    }
+  }
+
+  // the pixels a picture is decoded to, and the css pixels an svg lays itself out in
+  static final class Size {
+    private final Picture picture;
+    private final int width, height;
+    private final float layoutWidth, layoutHeight;
+
+    private Size(Picture picture, float width, float height, float layoutWidth, float layoutHeight) {
+      double scale = Math.min(1, Math.sqrt(MOST / (width * height)));
+      this.picture = picture;
+      this.width = (int) Math.max(1, Math.round(width * scale));
+      this.height = (int) Math.max(1, Math.round(height * scale));
+      this.layoutWidth = layoutWidth;
+      this.layoutHeight = layoutHeight;
+    }
+
+    // no fewer pixels than the size asked for, and no more than twice as many each way
+    private boolean serves(Size asked) {
+      return layoutWidth == asked.layoutWidth && layoutHeight == asked.layoutHeight
+          && width >= asked.width && width <= 2 * asked.width
+          && height >= asked.height && height <= 2 * asked.height;
+    }
+
+    // whether a bitmap of the picture can stand in while this size is decoded. an svg laid out in another shape is
+    // another drawing
+    private boolean shapedAs(Bitmap bitmap) {
+      float shape = (float) width / height, other = (float) bitmap.getWidth() / bitmap.getHeight();
+      return Math.abs(shape - other) < .02f * shape;
+    }
+
+    @Override public boolean equals(Object value) {
+      if (!(value instanceof Size)) return false;
+      Size other = (Size) value;
+      return width == other.width && height == other.height && layoutWidth == other.layoutWidth
+          && layoutHeight == other.layoutHeight && picture.source.equals(other.picture.source);
+    }
+
+    @Override public int hashCode() { return Objects.hash(picture.source, width, height, layoutWidth, layoutHeight); }
+  }
+
+  // one decode, for every element that waits for it
+  private static final class Waiting {
+    final ArrayList<Consumer<Bitmap>> elements = new ArrayList<>();
+    Future<?> task;
+  }
+
+  // a picture in one element, decoded again once the size it is shown at asks for more pixels, or for half as many.
+  // one decode at a time, so an element that grows asks for its last size and not for each on the way
+  final class ShownPicture {
+    private final Consumer<Bitmap> changed;
+    private Size drawn, asked;
+    private Runnable decoding;
+
+    ShownPicture(Consumer<Bitmap> changed) { this.changed = changed; }
+
+    void show(Size size) {
+      asked = size;
+      if (decoding != null || (drawn != null && drawn.serves(size))) return;
+      Bitmap kept = decoded.get(size);
+      if (kept != null) {
+        drawn = size;
+        changed.accept(kept);
+        return;
+      }
+      Bitmap latest = drawn == null ? size.picture.latest.get() : null;
+      if (latest != null && size.shapedAs(latest)) changed.accept(latest);
+      decoding = decode(size, bitmap -> {
+        decoding = null;
+        drawn = size;
+        if (bitmap != null) changed.accept(bitmap);
+        show(asked);
+      });
+    }
+
+    // the element shows another picture, or none
+    void end() {
+      if (decoding != null) decoding.run();
+      decoding = null;
+      drawn = asked = null;
     }
   }
 
   private final Context context;
-  private final Resources resources;
   private final Listener listener;
+  private final DisplayMetrics metrics;
   private final Handler main = new Handler(Looper.getMainLooper());
-  private final ExecutorService executor = Executors.newFixedThreadPool(2);
+  // as many as a browser opens to one host
+  private final ExecutorService fetching = threads(6);
+  // two cores stay with the threads that draw
+  private final ExecutorService decoders =
+      threads(Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() - 2)));
   private final SparseArray<Future<?>> pending = new SparseArray<>();
+  private final HashMap<Size, Waiting> waiting = new HashMap<>();
   private boolean closed;
-  private final LruCache<String, LoadedPicture> prefetched = new LruCache<String, LoadedPicture>(16 * 1024 * 1024) {
-    @Override protected int sizeOf(String source, LoadedPicture image) {
-      return (int) Math.min(Integer.MAX_VALUE, (long) image.picture.bytes +
-          (image.encoded == null ? 0 : image.encoded.length));
+  private final LruCache<String, Picture> sources = new LruCache<String, Picture>(KEPT_SOURCES) {
+    @Override protected int sizeOf(String source, Picture picture) {
+      return source.length() + picture.encoded.length;
     }
   };
+  // the bitmaps shown last, for the rows a scroller brings back
+  private final LruCache<Size, Bitmap> decoded;
 
   PeachImageLoader(Context context, Listener listener) {
     this.context = context.getApplicationContext();
-    resources = context.getResources();
     this.listener = listener;
+    metrics = context.getResources().getDisplayMetrics();
+    // four screens of pixels
+    decoded = new LruCache<Size, Bitmap>(4 * 4 * metrics.widthPixels * metrics.heightPixels) {
+      @Override protected int sizeOf(Size size, Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
+    };
   }
 
-  boolean isCached(String source) { return prefetched.get(source) != null; }
+  // below the threads that draw, and above android's background group, which gets only the small cores
+  private static ExecutorService threads(int count) {
+    return Executors.newFixedThreadPool(count, work -> new Thread(() -> {
+      Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE);
+      work.run();
+    }, "peach-image"));
+  }
 
-  void load(String source, Consumer<LoadedPicture> loaded) {
-    LoadedPicture cached = prefetched.get(source);
-    if (cached != null) {
-      loaded.accept(cached);
-      return;
+  boolean isCached(String source) { return sources.get(source) != null; }
+
+  // fetches an image: null when it is at hand and loaded has it, else what ends the load
+  Runnable load(String source, Consumer<LoadedPicture> loaded) {
+    Picture kept = sources.get(source);
+    if (kept != null && !kept.svg) {
+      loaded.accept(new LoadedPicture(kept, kept.encoded, 0));
+      return null;
     }
-    executor.execute(() -> {
+    boolean[] ended = new boolean[1];
+    Future<?> task = fetching.submit(() -> {
       LoadedPicture image;
       try {
-        image = decode(source, new JSONObject(), input -> pictureOrSvg(readAll(input), source));
+        image = read(source, kept != null ? kept.encoded : decode(source, new JSONObject(), PeachImageLoader::readAll));
       } catch (IOException | IllegalArgumentException | SecurityException error) {
         image = null;
       }
       LoadedPicture result = image;
       main.post(() -> {
-        if (!closed) loaded.accept(result);
-        else if (result != null && result.svg != 0) PeachVector.releaseSvg(result.svg);
+        if (closed || ended[0]) {
+          if (result != null) result.dropParse();
+          return;
+        }
+        if (result != null && result.picture != null) sources.put(source, result.picture);
+        loaded.accept(result);
       });
     });
+    return () -> {
+      ended[0] = true;
+      task.cancel(true);
+    };
   }
 
   void prefetch(String source) {
     if (closed || source == null || source.isEmpty() || isCached(source)) return;
-    executor.execute(() -> {
+    fetching.execute(() -> {
       if (closed || isCached(source)) return;
       try {
-        LoadedPicture image = decode(source, new JSONObject(), PeachImageLoader::picture);
-        if (!closed && !Thread.currentThread().isInterrupted()) prefetched.put(source, image);
+        Picture picture = read(source, decode(source, new JSONObject(), PeachImageLoader::readAll)).dropParse();
+        if (picture != null && !closed && !Thread.currentThread().isInterrupted()) sources.put(source, picture);
       } catch (IOException | IllegalArgumentException | SecurityException ignored) {}
     });
   }
 
-  void draw(Picture picture, Consumer<Drawable> display) {
-    Drawable ready = picture.take();
-    if (ready != null) {
-      display.accept(ready);
-      return;
-    }
-    executor.execute(() -> {
-      try {
-        Drawable drawable = ImageDecoder.decodeDrawable(picture.source);
-        main.post(() -> {
-          if (!closed) display.accept(drawable);
-        });
-      } catch (IOException error) {
-        main.post(() -> {
-          if (!closed) display.accept(null);
-        });
-      }
-    });
+  // the size that covers an area of this many pixels, drawn this many times larger. a picture has no more than its
+  // own pixels, and an svg as many as it is asked for
+  Size size(Picture picture, float width, float height, float zoom) {
+    if (picture.svg)
+      return new Size(picture, width * zoom, height * zoom, width / metrics.density, height / metrics.density);
+    float scale = Math.min(1, zoom * Math.max(width / picture.width, height / picture.height));
+    return new Size(picture, picture.width * scale, picture.height * scale, 0, 0);
   }
+
+  // the size of a picture's own, which one drawn pixel by pixel takes
+  Size ownSize(Picture picture) {
+    return picture.svg ? size(picture, picture.width * metrics.density, picture.height * metrics.density, 1)
+        : new Size(picture, picture.width, picture.height, 0, 0);
+  }
+
+  // gives the picture at a size, or null once it cannot be decoded. ends with the runnable it returns
+  private Runnable decode(Size size, Consumer<Bitmap> display) {
+    Waiting decode = waiting.computeIfAbsent(size, missing -> new Waiting());
+    decode.elements.add(display);
+    if (decode.task == null) decode.task = decoders.submit(() -> {
+      Bitmap bitmap = bitmap(size);
+      main.post(() -> {
+        if (closed) return;
+        waiting.remove(size, decode);
+        if (bitmap != null) {
+          decoded.put(size, bitmap);
+          size.picture.latest = new WeakReference<>(bitmap);
+        }
+        for (Consumer<Bitmap> element : decode.elements) element.accept(bitmap);
+      });
+    });
+    return () -> {
+      if (!decode.elements.remove(display) || !decode.elements.isEmpty()) return;
+      waiting.remove(size, decode);
+      decode.task.cancel(false);
+    };
+  }
+
+  // gives an animated picture's frames to one element. ends with the runnable it returns
+  Runnable play(Picture picture, Consumer<Drawable> display) {
+    Size size = ownSize(picture);
+    boolean[] ended = new boolean[1];
+    Future<?> task = decoders.submit(() -> {
+      Drawable frames;
+      try {
+        frames = ImageDecoder.decodeDrawable(source(picture.encoded),
+            (decoder, info, from) -> decoder.setTargetSize(size.width, size.height));
+      } catch (IOException error) {
+        return;
+      }
+      main.post(() -> {
+        if (!closed && !ended[0]) display.accept(frames);
+      });
+    });
+    return () -> {
+      ended[0] = true;
+      task.cancel(false);
+    };
+  }
+
+  // the elements on screen keep what they show
+  void trim() { decoded.evictAll(); }
 
   void request(int id, String source, String serializedHeaders, boolean prefetch) {
     if (closed) throw new IllegalStateException("Android image loader is closed");
@@ -163,17 +324,18 @@ final class PeachImageLoader {
     } catch (JSONException error) {
       throw new IllegalArgumentException("Invalid Android image request headers", error);
     }
-    pending.put(id, executor.submit(() -> {
-      LoadedPicture cached = headers.length() == 0 ? prefetched.get(source) : null;
+    pending.put(id, fetching.submit(() -> {
+      Picture cached = headers.length() == 0 ? sources.get(source) : null;
       if (cached != null) {
-        complete(id, cached.picture.width, cached.picture.height, null);
+        complete(id, cached.width, cached.height, null);
         return;
       }
       try {
         if (prefetch) {
-          LoadedPicture image = decode(source, headers, PeachImageLoader::picture);
-          if (!Thread.currentThread().isInterrupted()) prefetched.put(source, image);
-          complete(id, image.picture.width, image.picture.height, null);
+          Picture picture = read(source, decode(source, headers, PeachImageLoader::readAll)).dropParse();
+          if (picture == null) throw new IOException("Android could not decode the image");
+          if (!Thread.currentThread().isInterrupted()) sources.put(source, picture);
+          complete(id, picture.width, picture.height, null);
         } else {
           BitmapFactory.Options options = new BitmapFactory.Options();
           options.inJustDecodeBounds = true;
@@ -203,8 +365,11 @@ final class PeachImageLoader {
       pending.valueAt(i).cancel(true);
     }
     pending.clear();
-    executor.shutdownNow();
-    prefetched.evictAll();
+    fetching.shutdownNow();
+    decoders.shutdownNow();
+    waiting.clear();
+    sources.evictAll();
+    decoded.evictAll();
     for (int id : cancelled) listener.finish(id, 0, 0, "Android image request was cancelled");
   }
 
@@ -247,30 +412,63 @@ final class PeachImageLoader {
     throw new IOException("Unsupported Android image source");
   }
 
-  private static LoadedPicture picture(InputStream input) throws IOException {
-    return picture(readAll(input));
+  // what a decode knows before it reads a pixel, which android tells only from inside it
+  private static final class Header extends RuntimeException {
+    final int width, height;
+    final boolean animated;
+
+    Header(ImageDecoder.ImageInfo info) {
+      super(null, null, false, false);
+      width = info.getSize().getWidth();
+      height = info.getSize().getHeight();
+      animated = info.isAnimated();
+    }
   }
 
-  private static LoadedPicture picture(byte[] encoded) throws IOException {
-    ImageDecoder.Source source = ImageDecoder.createSource(ByteBuffer.wrap(encoded));
-    return new LoadedPicture(new Picture(ImageDecoder.decodeDrawable(source), source, encoded.length), encoded, 0);
+  private static ImageDecoder.Source source(byte[] encoded) {
+    return ImageDecoder.createSource(ByteBuffer.wrap(encoded));
+  }
+
+  private static Picture picture(String source, byte[] encoded) throws IOException {
+    try {
+      ImageDecoder.decodeDrawable(source(encoded), (decoder, info, from) -> { throw new Header(info); });
+      throw new IOException("Android read no image header");
+    } catch (Header header) {
+      return new Picture(source, encoded, header.width, header.height, header.animated, false);
+    }
   }
 
   // the core parses and draws what android cannot decode, an svg
-  private LoadedPicture pictureOrSvg(byte[] encoded, String source) throws IOException {
+  private static LoadedPicture read(String source, byte[] encoded) throws IOException {
     try {
-      return picture(encoded);
+      return new LoadedPicture(picture(source, encoded), encoded, 0);
     } catch (ImageDecoder.DecodeException undecodable) {
       long svg = PeachVector.decodeSvg(encoded, source);
       if (svg == 0) return new LoadedPicture(null, encoded, 0);
       int[] size = PeachVector.svgSize(svg);
-      float density = resources.getDisplayMetrics().density;
-      Bitmap bitmap = Bitmap.createBitmap(Math.max(1, Math.round(size[0] * density)),
-          Math.max(1, Math.round(size[1] * density)), Bitmap.Config.ARGB_8888);
-      boolean drawn = PeachVector.rasterSvg(svg, bitmap);
-      return new LoadedPicture(drawn ? new Picture(new BitmapDrawable(resources, bitmap), null, 0) : null,
-          encoded, svg);
+      return new LoadedPicture(new Picture(source, encoded, size[0], size[1], false, true), encoded, svg);
     }
+  }
+
+  private static Bitmap bitmap(Size size) {
+    Picture picture = size.picture;
+    Bitmap bitmap;
+    if (picture.svg) {
+      bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888);
+      if (!PeachVector.drawSvg(picture.encoded, picture.source, size.layoutWidth, size.layoutHeight, bitmap))
+        return null;
+      bitmap.prepareToDraw();
+    } else {
+      try {
+        bitmap = ImageDecoder.decodeBitmap(source(picture.encoded),
+            (decoder, info, from) -> decoder.setTargetSize(size.width, size.height));
+      } catch (IOException error) {
+        return null;
+      }
+    }
+    // its pixels are the screen's, so nothing scales them by a density
+    bitmap.setDensity(Bitmap.DENSITY_NONE);
+    return bitmap;
   }
 
   private static byte[] readAll(InputStream input) throws IOException {

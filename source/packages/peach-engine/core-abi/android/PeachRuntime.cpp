@@ -237,7 +237,7 @@ struct Runtime {
   jobject host = nullptr;
   // started by a background job, before any activity attached a window
   bool headless = false;
-  jmethodID scheduleDisplay = nullptr, publish = nullptr, loadImage = nullptr;
+  jmethodID scheduleDisplay = nullptr, publish = nullptr, loadImage = nullptr, cancelImage = nullptr;
   jmethodID stepFrameScroll = nullptr, finishDisplayFrame = nullptr;
   jmethodID platformAttachments = nullptr;
   jmethodID pagerPageOffset = nullptr;
@@ -1176,6 +1176,10 @@ struct Runtime {
       runtime.env->DeleteLocalRef(description);
     };
     if (peach_core_create(&services, &core) != PEACH_OK) return false;
+    peach_core_resource_canceller(core, [](void* user, peach_resource resource) {
+      auto& runtime = *static_cast<Runtime*>(user);
+      if (runtime.activity) runtime.env->CallVoidMethod(runtime.activity, runtime.cancelImage, resource);
+    }, this);
     peach_paint_set_constrained_memory(1);
     peach_core_impl::painterUseAndroidFonts(core);
     peach_css_set_reduced_motion(core, reducedMotion);
@@ -2867,6 +2871,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_attach(
     runtime.measureWindow = env->GetMethodID(type, "measureWindow", "(J)[D");
     runtime.scheduleMeasurements = env->GetMethodID(type, "scheduleMeasurements", "()V");
     runtime.loadImage = env->GetMethodID(type, "loadImage", "(ILjava/lang/String;)V");
+    runtime.cancelImage = env->GetMethodID(type, "cancelImage", "(I)V");
     runtime.requestImage = env->GetMethodID(type, "requestImage", "(ILjava/lang/String;Ljava/lang/String;Z)V");
 #ifdef PEACH_ANDROID_DRAWING
     runtime.configureDrawing = env->GetMethodID(type, "configureDrawing", "(JZ)V");
