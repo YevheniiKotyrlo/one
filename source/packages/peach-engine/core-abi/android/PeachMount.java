@@ -9,6 +9,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.SurfaceTexture;
@@ -34,7 +35,6 @@ import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.view.animation.DecelerateInterpolator;
-import android.widget.CompoundButton;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -293,6 +293,12 @@ public final class PeachMount {
       if (view.getBackground() != background) view.setBackground(background);
       if (view.getForeground() != foreground) view.setForeground(foreground);
     }
+  }
+
+  private static final class ControlChange {
+    Runnable configure;
+    // a field's selection, which follows its text
+    JSONArray selection;
   }
 
   private static final class InputCommand {
@@ -722,6 +728,10 @@ public final class PeachMount {
   private final LongSparseArray<Boolean> drawings = new LongSparseArray<>();
   private final LongSparseArray<JSONObject> inputProps = new LongSparseArray<>();
   private final LongSparseArray<ArrayList<InputCommand>> inputCommands = new LongSparseArray<>();
+  // what each control out of sight takes as it comes near
+  private final LongSparseArray<ControlChange> controlChanges = new LongSparseArray<>();
+  private final ViewTreeObserver.OnPreDrawListener applyControlChanges = this::applyControlChanges;
+  private final Rect controlBounds = new Rect();
   private PeachEditText domFocusTarget;
   private PeachEditText domBlurTarget;
   private boolean applyingDOMFocus;
@@ -775,8 +785,9 @@ public final class PeachMount {
   private boolean publishedAccessibilityClient;
 
   private <T> void putViewProperties(LongSparseArray<T> registry, long handle, T value) {
+    // a node keeps its type of view while its properties change
+    if (registry.get(handle) == null) viewTypesChanged = true;
     registry.put(handle, value);
-    viewTypesChanged = true;
     touched.add(handle);
   }
 
@@ -861,18 +872,21 @@ public final class PeachMount {
     // recheck registered overrides when their configuration changes.
     checkViewTypes = viewTypesChanged;
     viewTypesChanged = false;
+    // an accessibility service reads what is out of sight too
+    if (accessibility)
+      while (controlChanges.size() != 0) applyControlChange(controlChanges.keyAt(0));
     publishedSurface = surface;
     staleHandles.clear();
     partialPublish = canDiff;
     needsFullPublish = false;
     int status = publish(core, surface, accessibility, publishedState, canDiff, propertiesChanged,
-        forced, drawnScopes, published);
+        forced, checkViewTypes ? fieldHandles() : null, drawnScopes, published);
     if (status == MOUNT_PARTIAL && needsFullPublish) {
       // a replaced view lost the children this pass did not send
       revision++;
       staleHandles.clear();
       partialPublish = false;
-      status = publish(core, surface, accessibility, publishedState, false, true, null,
+      status = publish(core, surface, accessibility, publishedState, false, true, null, null,
           drawnScopes, published);
     }
     partialPublish = false;
@@ -961,16 +975,24 @@ public final class PeachMount {
     for (long handle : handles) staleHandles.add(handle);
   }
 
-  // java also reads these nodes from the core or places their children by call order
+  // the nodes whose children java places by call order, and those with new properties
   private long[] forcedHandles() {
-    LongSparseArray<?>[] registries = {inputProps, selectProps, dateInputProps, rangeInputProps, checkableProps,
-        pagerProps, composeProps};
+    long[] placing = handles(pagerProps, composeProps);
     int count = touched.getSize();
+    if (placing.length + count == 0) return null;
+    long[] handles = Arrays.copyOf(placing, placing.length + count);
+    for (int index = 0; index < count; index++) handles[placing.length + index] = touched.get(index);
+    return handles;
+  }
+
+  // the nodes whose text java lays out inside their content box
+  private long[] fieldHandles() { return handles(inputProps, selectProps, dateInputProps); }
+
+  private static long[] handles(LongSparseArray<?>... registries) {
+    int count = 0;
     for (LongSparseArray<?> registry : registries) count += registry.size();
-    if (count == 0) return null;
     long[] handles = new long[count];
     int next = 0;
-    for (int index = 0; index < touched.getSize(); index++) handles[next++] = touched.get(index);
     for (LongSparseArray<?> registry : registries)
       for (int index = 0; index < registry.size(); index++) handles[next++] = registry.keyAt(index);
     return handles;
@@ -1024,7 +1046,7 @@ public final class PeachMount {
 
   private native int publish(long core, int surface, boolean accessibility, long[] publishedState,
                              boolean canDiff, boolean propertiesChanged, long[] forced,
-                             boolean drawnScopes, long published);
+                             long[] fields, boolean drawnScopes, long published);
   private static native long createPublished();
   private static native void releasePublished(long published);
 
@@ -1093,7 +1115,7 @@ public final class PeachMount {
     if (drawings.get(handle) != null) return new Node(new PeachDrawing(context, handle), null);
     if (inputProps.get(handle) != null)
       return new Node(new PeachEditText(context, handle, inputEvents,
-          canStartNativeInput, takeNativeTouch), null);
+          canStartNativeInput, takeNativeTouch, () -> applyControlChange(handle)), null);
     switch (kind) {
       case TEXT:
         if (inline) return new Node(new PeachText.InlineLabel(context), null);
@@ -1802,6 +1824,8 @@ public final class PeachMount {
       }
     }
     scrollCommands.clear();
+    // the offsets of this frame decide which controls show
+    applyControlChanges();
     return true;
   }
 
@@ -1847,13 +1871,88 @@ public final class PeachMount {
     }
   }
 
+  // a mounted control takes new properties itself, so its node has nothing to send in the next frame.
+  // one out of sight takes the last of them as it comes near, so a form costs what shows of it
+  private <T, V extends View> void configureControl(LongSparseArray<T> registry, long handle, T props,
+                                                    boolean enabled, Class<V> type, BiConsumer<V, T> configure) {
+    View view = view(handle);
+    if (registry.get(handle) == null || !type.isInstance(view)) {
+      putViewProperties(registry, handle, props);
+      viewTypesChanged = true;
+      return;
+    }
+    registry.put(handle, props);
+    V control = type.cast(view);
+    // the keyboard moves focus past a disabled control, in sight or not
+    boolean waits = control.isEnabled() == enabled && !control.isImportantForAutofill()
+        && outOfSight(handle, control);
+    ControlChange change = controlChanges.get(handle);
+    if (change == null) {
+      if (!waits) {
+        configure.accept(control, props);
+        return;
+      }
+      change = new ControlChange();
+      controlChanges.put(handle, change);
+      ViewTreeObserver observer = root.getViewTreeObserver();
+      observer.removeOnPreDrawListener(applyControlChanges);
+      observer.addOnPreDrawListener(applyControlChanges);
+    }
+    change.configure = () -> configure.accept(control, props);
+    if (!waits) applyControlChange(handle);
+  }
+
+  // whether a control neither shows nor comes near showing, and nobody reads it. a picker, a sheet
+  // and a dialog have a window of their own
+  private boolean outOfSight(long handle, View control) {
+    if (accessibilityEnabled || !control.hasWindowFocus() || control.getRootView() != root.getRootView()
+        || control.hasFocus()
+        || control instanceof PeachEditText && !((PeachEditText) control).isDOMInput()) return false;
+    // a turned view may show anywhere, and to say so itself a view makes a matrix each time
+    for (Node node = nodes.get(handle); node != null; node = nodes.get(node.parentHandle))
+      if (node.animationMatrix) return false;
+    Rect bounds = controlBounds;
+    bounds.set(0, 0, control.getWidth(), control.getHeight());
+    for (View view = control; view != root && view.getParent() instanceof View; ) {
+      if (view.getVisibility() != View.VISIBLE) return true;
+      if (!view.getMatrix().isIdentity()) return false;
+      View parent = (View) view.getParent();
+      bounds.offset(view.getLeft() - parent.getScrollX(), view.getTop() - parent.getScrollY());
+      if (parent == root || parent instanceof ScrollView || parent instanceof HorizontalScrollView) {
+        int width = parent.getWidth(), height = parent.getHeight();
+        if (!bounds.intersects(-width / 4, -height / 4, width + width / 4, height + height / 4)) return true;
+      }
+      view = parent;
+    }
+    return false;
+  }
+
+  private void applyControlChange(long handle) {
+    ControlChange change = controlChanges.get(handle);
+    if (change == null) return;
+    controlChanges.remove(handle);
+    change.configure.run();
+    View view = view(handle);
+    if (view == null) return;
+    if (change.selection != null) ((PeachEditText) view).command("setTextAndSelection", change.selection);
+    // it changed out of sight, so it shows no animation of that as it comes in
+    view.jumpDrawablesToCurrentState();
+  }
+
+  private boolean applyControlChanges() {
+    for (int index = controlChanges.size() - 1; index >= 0; index--) {
+      long handle = controlChanges.keyAt(index);
+      if (!outOfSight(handle, view(handle))) applyControlChange(handle);
+    }
+    if (controlChanges.size() == 0) root.getViewTreeObserver().removeOnPreDrawListener(applyControlChanges);
+    return true;
+  }
+
   void configureInput(long handle, String json) {
     try {
       JSONObject props = new JSONObject(json);
-      putViewProperties(inputProps, handle, props);
-      Node node = nodes.get(handle);
-      if (node != null && node.view instanceof PeachEditText)
-        ((PeachEditText) node.view).configure(props);
+      configureControl(inputProps, handle, props, props.optBoolean("editable", true),
+          PeachEditText.class, PeachEditText::configure);
     } catch (JSONException exception) {
       throw new IllegalArgumentException("Invalid Android text input props", exception);
     }
@@ -1861,24 +1960,23 @@ public final class PeachMount {
 
   void configureDateInput(long handle, byte[] bytes) {
     PeachContainerRecord record = new PeachContainerRecord(bytes);
-    View view = view(handle);
     if (record.flag()) {
       PeachDOMDateInput.Props props = new PeachDOMDateInput.Props(record);
-      putViewProperties(dateInputProps, handle, props);
-      if (view instanceof PeachDOMDateInput) ((PeachDOMDateInput) view).configure(props);
+      configureControl(dateInputProps, handle, props, !props.disabled,
+          PeachDOMDateInput.class, PeachDOMDateInput::configure);
     } else {
       removeViewProperties(dateInputProps, handle);
+      View view = view(handle);
       if (view instanceof PeachDOMDateInput) ((PeachDOMDateInput) view).close();
     }
   }
 
   void configureRangeInput(long handle, byte[] bytes) {
     PeachContainerRecord record = new PeachContainerRecord(bytes);
-    View view = view(handle);
     if (record.flag()) {
       PeachDOMRangeInput.Props props = new PeachDOMRangeInput.Props(record);
-      putViewProperties(rangeInputProps, handle, props);
-      if (view instanceof PeachDOMRangeInput) ((PeachDOMRangeInput) view).configure(props);
+      configureControl(rangeInputProps, handle, props, !props.disabled,
+          PeachDOMRangeInput.class, PeachDOMRangeInput::configure);
     } else removeViewProperties(rangeInputProps, handle);
   }
 
@@ -1886,22 +1984,20 @@ public final class PeachMount {
     PeachContainerRecord record = new PeachContainerRecord(bytes);
     if (record.flag()) {
       PeachDOMCheckable.Props props = new PeachDOMCheckable.Props(record);
-      putViewProperties(checkableProps, handle, props);
-      View view = view(handle);
-      if (view instanceof CompoundButton && PeachDOMCheckable.shows(view, props))
-        PeachDOMCheckable.configure((CompoundButton) view, props);
+      configureControl(checkableProps, handle, props, !props.disabled,
+          PeachDOMCheckable.type(props), PeachDOMCheckable::configure);
     } else removeViewProperties(checkableProps, handle);
   }
 
   void configureSelect(long handle, byte[] bytes) {
     PeachContainerRecord record = new PeachContainerRecord(bytes);
-    View view = view(handle);
     if (record.flag()) {
       PeachDOMSelect.Props props = new PeachDOMSelect.Props(record);
-      putViewProperties(selectProps, handle, props);
-      if (view instanceof PeachDOMSelect) ((PeachDOMSelect) view).configure(props);
+      configureControl(selectProps, handle, props, !props.disabled,
+          PeachDOMSelect.class, PeachDOMSelect::configure);
     } else {
       removeViewProperties(selectProps, handle);
+      View view = view(handle);
       if (view instanceof PeachDOMSelect) ((PeachDOMSelect) view).close();
     }
   }
@@ -1911,6 +2007,12 @@ public final class PeachMount {
       JSONArray arguments = new JSONArray(json);
       Node node = nodes.get(handle);
       if (node != null && node.view instanceof PeachEditText) {
+        ControlChange change = controlChanges.get(handle);
+        if (change != null && "setTextAndSelection".equals(name) && arguments.isNull(1)) {
+          change.selection = arguments;
+          return;
+        }
+        applyControlChange(handle);
         applyInputCommand((PeachEditText) node.view, name, arguments);
       } else {
         ArrayList<InputCommand> pending = inputCommands.get(handle);
@@ -2366,6 +2468,7 @@ public final class PeachMount {
 
   private void unmount(Node node) {
     View view = node.view;
+    controlChanges.remove(node.handle);
     if (view == activeSwipeRow) activeSwipeRow = null;
     if (view instanceof PeachStack) ((PeachStack) view).remove();
     if (view instanceof PeachBottomSheet) ((PeachBottomSheet) view).close();
@@ -2492,6 +2595,7 @@ public final class PeachMount {
       if (node != null) {
         needsFullPublish |= partialPublish;
         if (wasInput && input != null) {
+          applyControlChange(handle);
           previousInput = (PeachEditText) node.view;
           restoreFocus = previousInput.hasFocus();
           previousInput.setOnFocusChangeListener(null);
