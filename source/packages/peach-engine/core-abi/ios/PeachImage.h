@@ -17,8 +17,9 @@ bool PeachImageIsScrolling();
 
 // images on a device: ImageIO reads each resource's size off main for the
 // core, then decodes it at the pixel size its view draws, into CALayer
-// contents. bytes are fetched once per url and decodes are cached by url and
-// pixel size, coalesced, and dropped when no view waits for them.
+// contents. an svg is parsed and drawn off main the same way. bytes are fetched
+// once per url and decodes are cached by url and pixel size, coalesced, and
+// dropped when no view waits for them.
 @interface PeachImage : NSObject
 @property(nonatomic) peach_core* core;
 @property(nonatomic, copy) void (^onDecoded)(peach_node node, NSString* url, CGSize pixels);
