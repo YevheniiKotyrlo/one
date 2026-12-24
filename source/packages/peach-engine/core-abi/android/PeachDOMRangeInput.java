@@ -6,7 +6,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.widget.SeekBar;
-import java.util.List;
+import java.util.Collections;
 import java.util.function.BiConsumer;
 
 // an html range input as android's own slider. like the date input it counts the
@@ -73,7 +73,7 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
   private void hideControl(boolean hidden) {
     setThumb(hidden ? null : thumb);
     setProgressDrawable(hidden ? null : track);
-    setSystemGestureExclusionRects(List.of());
+    setSystemGestureExclusionRects(Collections.emptyList());
     // a slider places its thumb as it takes a size
     onSizeChanged(getWidth(), getHeight(), getWidth(), getHeight());
     refreshDrawableState();
@@ -82,7 +82,8 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
   // android keeps the back gesture off its own thumb. the page's can stand anywhere in the input
   @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
     super.onSizeChanged(width, height, oldWidth, oldHeight);
-    if (getThumb() == null) setSystemGestureExclusionRects(List.of(new Rect(0, 0, width, height)));
+    if (getThumb() == null)
+      setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, width, height)));
   }
 
   // one color fades without a layer of its own
