@@ -1,0 +1,151 @@
+import { afterEach, expect, test } from 'bun:test'
+import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
+import { renderWithFrame } from '@one/runtime/core/native/runtime-scheduler'
+import { createRenderer } from '../../src/react-runtime/reconciler'
+import { memoryContainer, memoryHost, textContent } from './memory'
+import type { Work } from '../../src/react-runtime/hostContract'
+
+const { requestAnimationFrame: hostAnimationFrame } = globalThis
+afterEach(() => {
+  globalThis.requestAnimationFrame = hostAnimationFrame
+  globalThis.__peachFrameTakesUpdates = undefined
+})
+
+const promisesSettled = () => Bun.sleep(0)
+
+// a page on a native host, whose frames go as `tests/frame-updates` finds the host loop's: the frame
+// callbacks and their promises, a task of react's and its promises, the drawing, react's other tasks
+async function mount(page: ReactNode, saysWhatItsFrameTakes = true) {
+  const callbacks: FrameRequestCallback[] = []
+  const tasks: Work[] = []
+  const container = memoryContainer()
+  const drawn: string[] = []
+  let takesUpdates = false
+  globalThis.requestAnimationFrame = (callback) => callbacks.push(callback)
+  if (saysWhatItsFrameTakes) globalThis.__peachFrameTakesUpdates = () => takesUpdates
+  const renderer = createRenderer(memoryHost, {
+    scheduler: {
+      schedule(task) {
+        tasks.push(task)
+        return () => {
+          const at = tasks.indexOf(task)
+          if (at !== -1) tasks.splice(at, 1)
+        }
+      },
+      shouldYield: () => false,
+    },
+  })
+  const runTask = async () => {
+    const rest = tasks.shift()?.(false)
+    if (rest) tasks.unshift(rest)
+    await promisesSettled()
+  }
+  const runTasks = async () => {
+    while (tasks.length) await runTask()
+  }
+  const root = renderer.createRoot(container, null, renderWithFrame)
+  renderer.flushSync(() => root.render(page))
+  await runTasks()
+  return async (frames: number) => {
+    for (let frame = 0; frame < frames; frame++) {
+      takesUpdates = true
+      for (const callback of callbacks.splice(0)) callback(frame * 16)
+      await promisesSettled()
+      takesUpdates = false
+      await runTask()
+      drawn.push(textContent(container))
+      await runTasks()
+    }
+    return drawn
+  }
+}
+
+// a step in each animation frame, whatever has become of the last
+function Clock() {
+  const [step, setStep] = useState(0)
+  useEffect(() => {
+    const tick = () => {
+      setStep((last) => last + 1)
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  }, [])
+  return <output>{step}</output>
+}
+
+test('a page that sets state in each animation frame draws a new step in each', async () => {
+  const frames = await mount(<Clock />)
+  expect(await frames(5)).toEqual(['1', '2', '3', '4', '5'])
+})
+
+test('so does one whose effects ask for the next step', async () => {
+  function Chain() {
+    const [step, setStep] = useState(0)
+    useEffect(() => void requestAnimationFrame(() => setStep(step + 1)), [step])
+    return <output>{step}</output>
+  }
+  const frames = await mount(<Chain />)
+  expect(await frames(5)).toEqual(['1', '2', '3', '4', '5'])
+})
+
+test('so does one that waits until the last step is committed', async () => {
+  let show = (_step: number) => {}
+  let committed = () => {}
+  function Stage() {
+    const [step, setStep] = useState(0)
+    show = setStep
+    useLayoutEffect(() => committed(), [step])
+    return <output>{step}</output>
+  }
+  const play = async () => {
+    for (let step = 1; ; step++) {
+      await new Promise(requestAnimationFrame)
+      const done = new Promise<void>((resolve) => (committed = resolve))
+      show(step)
+      await done
+    }
+  }
+  const frames = await mount(<Stage />)
+  void play()
+  expect(await frames(5)).toEqual(['1', '2', '3', '4', '5'])
+})
+
+test('updates made once react had its turn share the render of the next frame', async () => {
+  let renders = 0
+  function Echo() {
+    const [step, setStep] = useState(0)
+    const [echo, setEcho] = useState('')
+    const [length, setLength] = useState(0)
+    renders++
+    useEffect(() => void requestAnimationFrame(() => setStep(1)), [])
+    useLayoutEffect(() => {
+      if (!step) return
+      void Promise.resolve()
+        .then(() => setEcho('one'))
+        .then(() => setLength(3))
+    }, [step])
+    return <output>{`${step}${echo}${length}`}</output>
+  }
+  const frames = await mount(<Echo />)
+  expect(await frames(3)).toEqual(['10', '1one3', '1one3'])
+  expect(renders).toBe(3)
+})
+
+test('an update made between frames waits for the next', async () => {
+  let show = (_step: number) => {}
+  function Stage() {
+    const [step, setStep] = useState(0)
+    show = setStep
+    return <output>{step}</output>
+  }
+  const frames = await mount(<Stage />)
+  await frames(1)
+  show(1)
+  show(2)
+  expect(await frames(1)).toEqual(['0', '2'])
+})
+
+test('a host that cannot say what its frame takes draws an update with the next', async () => {
+  const frames = await mount(<Clock />, false)
+  expect(await frames(5)).toEqual(['0', '2', '2', '4', '4'])
+})
