@@ -875,6 +875,7 @@ public class PeachActivity extends PeachActivityBase {
     super.onTrimMemory(level);
     if (!attached || level < TRIM_MEMORY_UI_HIDDEN) return;
     imageLoader.trim();
+    PeachVector.trim();
     trimMemory(true);
   }
 
