@@ -9,6 +9,7 @@
 #include "../peach_core_mount.h"
 #include "../peach_core_value.h"
 #include "../input/host_scroll.h"
+#include "../mount/stream.h"
 #include "../value/values.h"
 #include "../../native/composite/layer_tree.h"
 #include <algorithm>
@@ -627,8 +628,9 @@ using namespace peach_composite;
   [self report:PEACH_SCROLL_MOVED velocity:velocity source:source];
   if (self.onScrollBackdrop) self.onScrollBackdrop();
   if (self.onScrollMotion && peach_core_impl::valuesObserveScroll(_core, _node)) self.onScrollMotion();
-  if (self.onScrollJump && viewport > 0 && std::abs(travel) >= viewport &&
-      peach_list_scroll_needs_refill(_core, _node)) self.onScrollJump();
+  if (self.onScrollJump && viewport > 0 &&
+      ((std::abs(travel) >= viewport && peach_list_scroll_needs_refill(_core, _node)) ||
+       peach_core_impl::layersScrolledPastMade(_core, _node))) self.onScrollJump();
 }
 
 - (void)scrollViewWillBeginDragging:(UIScrollView*)scrollView {
