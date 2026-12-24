@@ -387,8 +387,9 @@ export function commitDOMInput(
       (multiline ? TextFlag.multiline : 0) |
       (props.readOnly ? TextFlag.readOnly : 0) |
       (disabled ? TextFlag.disabled : 0)
-    const before = readDOMText(instance)?.value
-    writeDOMText(
+    // another type can give the field another text as it is configured
+    const retyped = previous && previous !== state ? readDOMText(instance) : undefined
+    const configured = writeDOMText(
       instance,
       TextCommand.configure,
       String(props.value ?? state.value),
@@ -397,11 +398,14 @@ export function commitDOMInput(
       0,
       multiline ? instance.textareaRows : 0,
     )
-    if (props.value !== undefined)
-      writeDOMText(instance, TextCommand.value, String(props.value))
-    field = readDOMText(instance)
+    const value = props.value === undefined ? configured?.value : String(props.value)
+    field =
+      value === configured?.value
+        ? configured
+        : writeDOMText(instance, TextCommand.value, value)
     if (field) {
-      if (before !== undefined && field.value !== before) state.selectionRevision++
+      const before = retyped ?? configured
+      if (before && field.value !== before.value) state.selectionRevision++
       state.value = field.value
     }
   }
