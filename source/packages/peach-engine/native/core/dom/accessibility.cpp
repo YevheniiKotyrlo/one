@@ -42,23 +42,55 @@ bool hidden(const AccessibilityHost& host, int slot) {
     (layout.unit[peach_core_style::k_display] &&
      layout.value[peach_core_style::k_display] == peach_layout_style::kEnum_display_none);
 }
-// the order names shown elements below its node, the last of an id winning;
-// a relation names any element of the tree, the first of an id winning
-void collectIDs(const AccessibilityHost& host, int parent, std::unordered_map<std::string_view, peach_node>& ids, bool related, unsigned depth = 0) {
+// the order names shown elements below its node, the last of an id winning
+void collectIDs(const AccessibilityHost& host, int parent, std::unordered_map<std::string_view, peach_node>& ids, unsigned depth = 0) {
   if (depth >= 512) return;
   for (int child = host.firstChild(parent); child >= 0;
        child = host.nextSibling(child)) {
     const auto& bytes = host.accessibility(child);
-    if (!related && !bytes.empty() && (word(bytes.data(), 0) & PEACH_ACCESSIBILITY_HIDDEN)) continue;
+    if (!bytes.empty() && (word(bytes.data(), 0) & PEACH_ACCESSIBILITY_HIDDEN)) continue;
     if (!bytes.empty() && (word(bytes.data(), 0) & kExtended)) {
       const auto nativeID = string(bytes, 16 + size_t(word(bytes.data(), 3)) * 4);
       if (nativeID.len) {
         const auto found = ids.find({nativeID.utf8, nativeID.len});
-        if (found != ids.end() && !(related && found->second)) found->second = host.handle(child);
+        if (found != ids.end()) found->second = host.handle(child);
       }
     }
-    collectIDs(host, child, ids, related, depth + 1);
+    collectIDs(host, child, ids, depth + 1);
   }
+}
+void readIndex(const AccessibilityHost& host, int parent, AccessibilityIndex& index, uint32_t& order, unsigned depth = 0) {
+  if (depth >= 512) return;
+  for (int child = host.firstChild(parent); child >= 0;
+       child = host.nextSibling(child)) {
+    const auto& bytes = host.accessibility(child);
+    if (!bytes.empty() && (word(bytes.data(), 0) & kExtended)) {
+      const auto id = textAt(bytes, extension(bytes) + 4);
+      if (!id.empty()) index.ids.emplace(id, host.handle(child));
+    }
+    const auto metadata = htmlMetadata(bytes);
+    if ((metadata >> kHtmlLabelShift) == PEACH_ACCESSIBILITY_HTML_LABEL) {
+      if (metadata & kHasLabelFor)
+        index.labels[std::string(textAt(bytes, extension(bytes) + 28))].push_back({host.handle(child), order++});
+      else index.enclosing.emplace(host.handle(child), order++);
+    }
+    readIndex(host, child, index, order, depth + 1);
+  }
+}
+// every name of a page is read at once, so one walk serves them all
+const AccessibilityIndex& indexed(const AccessibilityHost& host, int root) {
+  auto& index = host.index();
+  const auto topology = host.topologyRevision(), records = host.accessibilityRevision();
+  if (index.root == root && index.topology == topology && index.records == records) return index;
+  index.root = root;
+  index.topology = topology;
+  index.records = records;
+  index.ids.clear();
+  index.labels.clear();
+  index.enclosing.clear();
+  uint32_t order = 0;
+  readIndex(host, root, index, order);
+  return index;
 }
 // the elements a relation's ids name, in the order it lists them
 std::vector<peach_node> related(const AccessibilityHost& host, int slot, uint32_t relation) {
@@ -71,20 +103,13 @@ std::vector<peach_node> related(const AccessibilityHost& host, int slot, uint32_
   for (uint32_t before = 0; before < relation; ++before) first += size_t(word(bytes.data(), base + kRelationCounts[before])) * 2;
   const size_t count = word(bytes.data(), base + kRelationCounts[relation]);
   if (!count) return {};
-  const auto id = [&](size_t index) {
-    const auto value = string(bytes, first + index * 2);
-    return std::string_view(value.utf8, value.len);
-  };
-  std::unordered_map<std::string_view, peach_node> resolved;
-  for (size_t index = 0; index < count; ++index) resolved.emplace(id(index), 0);
   int root = slot;
   for (int parent = slot; parent >= 0; parent = host.parent(parent)) root = parent;
-  collectIDs(host, root, resolved, true);
+  const auto& ids = indexed(host, root).ids;
   std::vector<peach_node> nodes;
   for (size_t index = 0; index < count; ++index)
-    if (const auto found = resolved.find(id(index));
-        found != resolved.end() && found->second &&
-        std::find(nodes.begin(), nodes.end(), found->second) == nodes.end())
+    if (const auto found = ids.find(std::string(textAt(bytes, first + index * 2)));
+        found != ids.end() && std::find(nodes.begin(), nodes.end(), found->second) == nodes.end())
       nodes.push_back(found->second);
   return nodes;
 }
@@ -136,21 +161,19 @@ std::vector<peach_node> hostLabels(const AccessibilityHost& host, int slot) {
   }
   const auto id = textAt(bytes, extension(bytes) + 4);
   if (id.empty()) return enclosing < 0 ? std::vector<peach_node>{} : std::vector<peach_node>{handle(enclosing)};
-  std::vector<peach_node> labels;
-  const auto collect = [&](auto&& self, int parent, unsigned depth) -> void {
-    if (depth >= 512) return;
-    for (int child = host.firstChild(parent); child >= 0;
-         child = host.nextSibling(child)) {
-      const auto& candidate = host.accessibility(child);
-      const auto metadata = htmlMetadata(candidate);
-      if (child == enclosing || ((metadata >> kHtmlLabelShift) == PEACH_ACCESSIBILITY_HTML_LABEL &&
-          (metadata & kHasLabelFor) && textAt(candidate, extension(candidate) + 28) == id))
-        labels.push_back(handle(child));
-      self(self, child, depth + 1);
-    }
-  };
-  collect(collect, root, 0);
-  return labels;
+  const auto& index = indexed(host, root);
+  std::vector<AccessibilityIndex::Label> labels;
+  if (const auto found = index.labels.find(std::string(id)); found != index.labels.end()) labels = found->second;
+  // the label around the control takes its own place among those for its id
+  if (const auto found = index.enclosing.find(enclosing < 0 ? PEACH_NODE_NONE : handle(enclosing));
+      found != index.enclosing.end()) {
+    const auto before = [&](const auto& label) { return label.order < found->second; };
+    labels.insert(std::partition_point(labels.begin(), labels.end(), before),
+        AccessibilityIndex::Label{found->first, found->second});
+  }
+  std::vector<peach_node> nodes;
+  for (const auto& label : labels) nodes.push_back(label.node);
+  return nodes;
 }
 std::string relatedText(const AccessibilityHost& host, const std::vector<peach_node>& nodes, int excluded = -1) {
   std::string text;
@@ -315,7 +338,7 @@ size_t accessibilityOrder(const AccessibilityHost& host, int slot, peach_node* o
   };
   std::unordered_map<std::string_view, peach_node> resolved;
   for (size_t index = 0; index < count; ++index) resolved.emplace(orderedID(index), 0);
-  collectIDs(host, slot, resolved, false);
+  collectIDs(host, slot, resolved);
   size_t written = 0;
   for (size_t index = 0; index < count && written < cap; ++index)
     if (const auto found = resolved.find(orderedID(index)); found != resolved.end() && found->second)
