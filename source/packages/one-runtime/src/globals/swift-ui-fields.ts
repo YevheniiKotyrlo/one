@@ -112,6 +112,7 @@ const swiftUIHostedProps: Readonly<Record<string, readonly SwiftUIProp[]>> = {
     ['maximum', 'number'],
     ['step', 'number'],
     ['ticks', 'boolean'],
+    ['hidesControl', 'boolean'],
     ['label', 'string'],
     ['hint', 'string'],
     ['disabled', 'boolean'],
