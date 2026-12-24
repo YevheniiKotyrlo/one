@@ -54,8 +54,12 @@ final class PeachDOMCheckable {
     if (props.tint != null) view.setButtonTintList(ColorStateList.valueOf(props.tint));
   }
 
+  static Class<? extends CompoundButton> type(Props props) {
+    return props.radio ? RadioButton.class : CheckBox.class;
+  }
+
   static boolean shows(View view, Props props) {
     return props == null ? !(view instanceof CheckBox || view instanceof RadioButton)
-        : props.radio ? view instanceof RadioButton : view instanceof CheckBox;
+        : type(props).isInstance(view);
   }
 }
