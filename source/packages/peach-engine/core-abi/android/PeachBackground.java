@@ -23,7 +23,7 @@ import java.util.Arrays;
 import java.util.function.IntFunction;
 
 // what a box paints around its content. a box keeps the one it has, since most frames of a transition
-// change its color alone, and each setter redraws only what changed
+// change its color alone, and a draw makes its shapes again only once something changed them
 final class PeachBackground extends Drawable {
   private static final int SOLID = 0;
   private static final int DASHED = 1;
@@ -57,9 +57,9 @@ final class PeachBackground extends Drawable {
   // the padding box inside the border, where inset shadows draw
   private final RectF paddingBox = new RectF();
   private final float[] paddingCorners = new float[8];
+  private boolean shaped;
   private Path[] borderPaths;
-  // the padding box a border leaves, which clipped content stays inside
-  Path contentClip;
+  private Path contentClip;
   private Paint[] borderPaints;
   // a rounded border whose sides have colors of their own, which each of its paths clips
   private Path ring;
@@ -109,7 +109,7 @@ final class PeachBackground extends Drawable {
       }
     }
     for (TileLayer tile : tiles) tile.setBounds(getBounds());
-    updateBorder(getBounds());
+    shaped = false;
     invalidateSelf();
   }
 
@@ -232,7 +232,7 @@ final class PeachBackground extends Drawable {
     if (Arrays.equals(radii, next)) return;
     radii = next;
     fill.setAntiAlias(radii != null);
-    updateShape(getBounds());
+    shaped = false;
     invalidateSelf();
   }
 
@@ -258,10 +258,19 @@ final class PeachBackground extends Drawable {
 
   @Override protected void onBoundsChange(Rect bounds) {
     for (TileLayer tile : tiles) tile.setBounds(bounds);
-    updateShape(bounds);
+    shaped = false;
   }
 
-  private void updateShape(Rect bounds) {
+  // the padding box a border leaves, which clipped content stays inside. null without a border
+  Path contentClip() {
+    updateShape();
+    return contentClip;
+  }
+
+  private void updateShape() {
+    if (shaped) return;
+    shaped = true;
+    Rect bounds = getBounds();
     shape.rewind();
     if (radii != null) shape.addRoundRect(new RectF(bounds), new float[] {
         radii[0], radii[0], radii[1], radii[1], radii[2], radii[2], radii[3], radii[3]
@@ -468,6 +477,7 @@ final class PeachBackground extends Drawable {
   }
 
   @Override public void draw(Canvas canvas) {
+    updateShape();
     if (!shadows.isEmpty()) drawShadows(canvas);
     drawFill(canvas);
     if (!shadows.isEmpty()) drawInsetShadows(canvas);
@@ -530,7 +540,10 @@ final class PeachBackground extends Drawable {
     if (radii == null) outline.setRect(getBounds());
     else if (radii[0] == radii[1] && radii[0] == radii[2] && radii[0] == radii[3])
       outline.setRoundRect(getBounds(), radii[0]);
-    else outline.setConvexPath(shape);
+    else {
+      updateShape();
+      outline.setConvexPath(shape);
+    }
   }
 
   // a box fades through its view, and nothing tints it

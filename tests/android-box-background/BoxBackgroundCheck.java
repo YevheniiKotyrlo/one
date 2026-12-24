@@ -147,9 +147,9 @@ final class BoxBackgroundCheck {
     int[] red = {0xffff0000, 0xffff0000, 0xffff0000, 0xffff0000}, blue = {0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff};
     PeachBackground box = box(126, 126, layers(new double[] {1, 1, 1, 1}, red, SOLID), null);
     box.setLayers(layers(new double[] {4, 4, 4, 4}, blue, SOLID), DENSITY, image -> null);
-    if (drawn(box, 8, 63)[2] != 1 || box.contentClip == null) throw new AssertionError("the wider border does not show");
+    if (drawn(box, 8, 63)[2] != 1 || box.contentClip() == null) throw new AssertionError("the wider border does not show");
     box.setLayers(null, DENSITY, image -> null);
-    if (drawn(box, 1, 63)[2] == 1 || box.contentClip != null) throw new AssertionError("a border that went still shows");
+    if (drawn(box, 1, 63)[2] == 1 || box.contentClip() != null) throw new AssertionError("a border that went still shows");
   }
 
   public static void main(String[] arguments) {
