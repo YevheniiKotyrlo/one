@@ -269,6 +269,50 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
   if (pool.count < 2) [pool addObject:view];
 }
 
+// uikit is slow to make a field and to bring one into a window for the first time, and a form that opens again asks
+// for as many as it left
+static NSMutableArray<PeachTextareaField*>* PeachTextareaFieldPool() {
+  static NSMutableArray<PeachTextareaField*>* pool = [] {
+    NSMutableArray<PeachTextareaField*>* fields = [NSMutableArray array];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification*) { [fields removeAllObjects]; }];
+    return fields;
+  }();
+  return pool;
+}
+
+static PeachTextareaField* PeachAcquireTextareaField() {
+  NSMutableArray<PeachTextareaField*>* pool = PeachTextareaFieldPool();
+  PeachTextareaField* field = pool.lastObject;
+  if (!field) return [PeachTextareaField new];
+  [pool removeLastObject];
+  return field;
+}
+
+// the first record of the element that takes the field next writes what is left out here
+static void PeachRecycleTextareaField(PeachTextareaField* field) {
+  if (!field) return;
+  field.delegate = nil;
+  [field removeTarget:nil action:nil forControlEvents:UIControlEventAllEvents];
+  field.core = nullptr;
+  field.node = 0;
+  field.attached = nil;
+  field.composition = nil;
+  [field removeFromSuperview];
+  // the system reads a login form as it leaves, to offer to save what was typed
+  if (field.secureTextEntry || field.textContentType.length) return;
+  if (field.isFirstResponder) [field resignFirstResponder];
+  if (field.markedTextRange) [field unmarkText];
+  field.text = @"";
+  [field.undoManager removeAllActions];
+  field.inputView = nil;
+  field.textContainerInset = UIEdgeInsetsZero;
+  NSMutableArray<PeachTextareaField*>* pool = PeachTextareaFieldPool();
+  if (pool.count < 16) [pool addObject:field];
+}
+
 @implementation PeachTextarea {
   __weak PeachKeyboard* _keyboard;
   peach_core* _core;
@@ -344,7 +388,7 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
       _placeholder.userInteractionEnabled = NO;
       [_view addSubview:_placeholder];
     } else {
-      PeachTextareaField* field = [PeachTextareaField new];
+      PeachTextareaField* field = PeachAcquireTextareaField();
       field.core = core;
       field.node = node;
       field.attached = attached;
@@ -728,15 +772,12 @@ static void PeachRecycleTextareaView(PeachTextareaView* view) {
   ++_keyboardSyncGeneration;
   [_keyboard blur:_editor];
   _emit = nil;
-  _field.delegate = nil;
   [_placeholder removeFromSuperview];
-  if (_view) {
-    PeachRecycleTextareaView(_view);
-    _view = nil;
-    _editor = nil;
-  } else {
-    [_editor removeFromSuperview];
-  }
+  PeachRecycleTextareaView(_view);
+  PeachRecycleTextareaField(_field);
+  _view = nil;
+  _field = nil;
+  _editor = nil;
 }
 
 - (void)scheduleKeyboardSelectionSync {
