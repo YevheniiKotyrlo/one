@@ -16,6 +16,24 @@ struct InteractionTag {
 // data-one-id and data-one-ignore by slot
 using InteractionTags = std::unordered_map<int32_t, InteractionTag>;
 
+// the elements of a tree that name its others
+struct AccessibilityIndex {
+  struct Label {
+    peach_node node;
+    // its place among the tree's labels
+    uint32_t order;
+  };
+  // the tree it was read from
+  int root = -1;
+  uint64_t topology = 0, records = 0;
+  // the first element with an id
+  std::unordered_map<std::string, peach_node> ids;
+  // the labels for an id, in the tree's order
+  std::unordered_map<std::string, std::vector<Label>> labels;
+  // the place of each label for no id, which names the control it holds
+  std::unordered_map<peach_node, uint32_t> enclosing;
+};
+
 // a scene-table host adds each node's accessibility record and paragraph text
 // to the tree facts
 class AccessibilityHost : public DomTree {
@@ -27,6 +45,10 @@ class AccessibilityHost : public DomTree {
   virtual bool paragraph(int slot, std::string_view& text) const = 0;
   // queues the accessibility action event for the node
   virtual void performed(peach_node node, uint32_t action) = 0;
+  // kept between reads. the revisions change with the tree and with any node's record
+  virtual AccessibilityIndex& index() const = 0;
+  virtual uint64_t topologyRevision() const = 0;
+  virtual uint64_t accessibilityRevision() const = 0;
 };
 
 // each takes a live slot (peach_core_accessibility.h)
