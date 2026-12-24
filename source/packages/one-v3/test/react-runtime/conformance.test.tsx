@@ -1684,6 +1684,147 @@ test('One redraws a subscribed reader whose store changes while a stale transiti
   }
 })
 
+for (const [host, schedule] of [
+  ['browser', 'concurrent'],
+  ['native', (render: () => void) => void requestAnimationFrame(render)],
+] as const)
+  test(`One finishes a render that new state overtakes on a ${host} host`, () => {
+    const frames: FrameRequestCallback[] = []
+    const work: Work[] = []
+    const oldRaf = globalThis.requestAnimationFrame
+    globalThis.requestAnimationFrame = (callback) => frames.push(callback)
+    let left = 0
+    try {
+      const renderer = createRenderer(memoryHost, {
+        scheduler: {
+          schedule(task) {
+            work.push(task)
+            return () => {
+              const index = work.indexOf(task)
+              if (index !== -1) work.splice(index, 1)
+            }
+          },
+          shouldYield: () => left-- <= 0,
+        },
+      })
+      const container = memoryContainer()
+      const commits: number[] = []
+      const root = renderer.createRoot(container, null, schedule)
+      let show = (_step: number) => {}
+      const Cell = memo(function Cell({ step }: { step: number }) {
+        return <i>{`${step} `}</i>
+      })
+      const Echo = memo(function Echo() {
+        const [step, setStep] = useState(0)
+        const last = show
+        show = (next) => {
+          last(next)
+          setStep(next)
+        }
+        return <Cell step={step} />
+      })
+      function Page() {
+        const [step, setStep] = useState(0)
+        show = setStep
+        return (
+          <section>
+            {Array.from({ length: 12 }, (_, key) => (
+              <Cell key={key} step={step} />
+            ))}
+            <Echo />
+          </section>
+        )
+      }
+      renderer.flushSync(() => root.render(<Page />))
+      container.notify = () => {
+        const steps = textContent(container).trim().split(' ')
+        // the page and what follows it take each state together
+        expect(new Set(steps).size).toBe(1)
+        commits.push(Number(steps[0]))
+      }
+      const setSteps = show
+      const nextFrame = (step?: number) => {
+        for (const callback of frames.splice(0)) callback(0)
+        if (step) setSteps(step)
+        // a turn a frame, which holds a third of the page
+        left = 25
+        const rest = work.shift()?.(false)
+        if (rest) work.unshift(rest)
+      }
+      for (let step = 1; step <= 60; step++) nextFrame(step)
+      expect(commits.length).toBeGreaterThan(10)
+      expect(commits).toEqual(commits.toSorted((a, b) => a - b))
+      while (frames.length || work.length) nextFrame()
+      expect(commits.at(-1)).toBe(60)
+    } finally {
+      globalThis.requestAnimationFrame = oldRaf
+    }
+  })
+
+test('One keeps an update that waits for the frame a retry waits for', async () => {
+  const frames: FrameRequestCallback[] = []
+  const work: Work[] = []
+  const oldRaf = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = (callback) => frames.push(callback)
+  const frame = () => {
+    for (const callback of frames.splice(0)) callback(0)
+    while (work.length) {
+      const rest = work.shift()!(false)
+      if (rest) work.unshift(rest)
+    }
+  }
+  try {
+    const renderer = createRenderer(memoryHost, {
+      scheduler: {
+        schedule(task) {
+          work.push(task)
+          return () => {
+            const index = work.indexOf(task)
+            if (index !== -1) work.splice(index, 1)
+          }
+        },
+        shouldYield: () => false,
+      },
+    })
+    const container = memoryContainer()
+    const root = renderer.createRoot(
+      container,
+      null,
+      (render) => void requestAnimationFrame(render),
+    )
+    const loaded = Promise.withResolvers<string>()
+    let load = (_value: boolean) => {}
+    let label = (_value: string) => {}
+    function Loaded() {
+      return <b>{use(loaded.promise)}</b>
+    }
+    function Page() {
+      const [loading, setLoading] = useState(false)
+      const [text, setText] = useState('first ')
+      load = setLoading
+      label = setText
+      return (
+        <section>
+          {text}
+          <Suspense fallback="waiting">{loading ? <Loaded /> : 'idle'}</Suspense>
+        </section>
+      )
+    }
+    renderer.flushSync(() => root.render(<Page />))
+    load(true)
+    frame()
+    expect(textContent(container)).toBe('first waiting')
+    loaded.resolve('ready')
+    await loaded.promise
+    await Promise.resolve()
+    label('second ')
+    frame()
+    expect(textContent(container)).toBe('second ready')
+  } finally {
+    globalThis.requestAnimationFrame = oldRaf
+  }
+})
+
 test('One commits an urgent update when a store read differs outside render', () => {
   const work: Work[] = []
   const renderer = createRenderer(memoryHost, {

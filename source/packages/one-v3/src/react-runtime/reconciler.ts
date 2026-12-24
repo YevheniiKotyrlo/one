@@ -17,13 +17,19 @@ import {
   type RenderHooks,
 } from './hooks'
 import {
+  anyDefault,
   commitQueue,
   createQueue,
   Default,
+  isDefault,
+  laneRecord,
+  otherDefault,
+  OtherDefault,
   Store,
   Transition,
   updateQueue,
   Urgent,
+  type DefaultLane,
   type Lane,
   type QueueState,
 } from './lanes'
@@ -687,9 +693,12 @@ class RuntimeRoot<I, C, H> {
   #refreshing?: WeakSet<Owner>
   #causes?: WeakMap<Owner, Partial<Record<Lane, RenderCause>>>
   #inLayoutEffect = false
-  #defaultFramePending = false
-  #journalCauses = { [Urgent]: 0, [Transition]: 0, [Store]: 0, [Default]: 0 }
-  #journalScheduledAt = { [Urgent]: 0, [Transition]: 0, [Store]: 0, [Default]: 0 }
+  // the default lane that takes updates
+  #defaultLane: DefaultLane = Default
+  // the default lanes whose updates wait for a frame
+  #frameLanes = 0
+  #journalCauses = laneRecord()
+  #journalScheduledAt = laneRecord()
   readonly #changedStores?: Set<Owner>
   // readers already retried once for a stale store read
   readonly #storeRetries = new WeakSet<Owner>()
@@ -748,7 +757,7 @@ class RuntimeRoot<I, C, H> {
       commitDepth === 0 &&
       !isInputActive() &&
       !this.options.hasEventPriority?.()
-      ? Default
+      ? this.#defaultLane
       : Urgent
   }
 
@@ -770,7 +779,7 @@ class RuntimeRoot<I, C, H> {
     }
   }
 
-  #scheduleStores(lane: typeof Store | typeof Default) {
+  #scheduleStores(lane: typeof Store | DefaultLane) {
     const changed = this.#changedStores
     if (!changed) return
     for (const owner of changed) {
@@ -996,18 +1005,18 @@ class RuntimeRoot<I, C, H> {
       this.#listPreparationOnly =
         preparingListRows && (!(this.#lanes & Transition) || this.#listPreparationOnly)
     if (
-      lane === Default &&
-      !(this.#lanes & Default) &&
+      isDefault(lane) &&
+      !(this.#lanes & lane) &&
       typeof this.defaultUpdateSchedule === 'function'
     ) {
-      if (!this.#defaultFramePending) {
-        this.#defaultFramePending = true
+      const waiting = this.#frameLanes !== 0
+      this.#frameLanes |= lane
+      if (!waiting)
         this.defaultUpdateSchedule(() => {
-          this.#defaultFramePending = false
-          this.#lanes |= Default
+          this.#lanes |= this.#frameLanes
+          this.#frameLanes = 0
           this.#scheduleConcurrent()
         })
-      }
       return
     }
     this.#lanes |= lane
@@ -1051,11 +1060,16 @@ class RuntimeRoot<I, C, H> {
   #runConcurrent: Work = (timedOut) => {
     if (this.#lanes & Urgent) this.flushUrgent()
     if (this.#lanes & Store) this.#run(Store, timedOut)
-    else if (this.#lanes & Default) this.#run(Default, timedOut)
-    else if (this.#lanes & Transition) this.#run(Transition, timedOut)
+    else if (this.#lanes & anyDefault) {
+      // the lane that takes no more updates began first
+      const earlier = otherDefault(this.#defaultLane)
+      this.#run(this.#lanes & earlier ? earlier : this.#defaultLane, timedOut)
+    } else if (this.#lanes & Transition) this.#run(Transition, timedOut)
     const waitingForFrame =
-      this.#work?.framePending && !this.#invalidated && !(this.#lanes & (Store | Default))
-    if (this.#lanes & (Store | Default | Transition) && !waitingForFrame)
+      this.#work?.framePending &&
+      !this.#invalidated &&
+      !(this.#lanes & (Store | anyDefault))
+    if (this.#lanes & (Store | anyDefault | Transition) && !waitingForFrame)
       return this.#runConcurrent
     this.#cancel = null
   }
@@ -1079,7 +1093,7 @@ class RuntimeRoot<I, C, H> {
         this.#sliceEnd = 0
       }
       pass.framePending = false
-      if (this.#lanes & (Store | Default | Transition)) this.#scheduleConcurrent()
+      if (this.#lanes & (Store | anyDefault | Transition)) this.#scheduleConcurrent()
     })
   }
 
@@ -1111,9 +1125,12 @@ class RuntimeRoot<I, C, H> {
         recordPass || listPreparation || prepareInitialHosts ? performance.now() : 0
       if (!pass || pass.lane !== lane || this.#invalidated) {
         if (pass) this.#discardDetachedTrees(pass)
-        // include pending store readers before new children read their snapshots,
-        // so consistency checks don't have to restart the whole default render.
-        if (lane === Default && this.#storeFramePending) this.#scheduleStores(Default)
+        if (isDefault(lane)) {
+          this.#defaultLane = otherDefault(lane)
+          // include pending store readers before new children read their snapshots,
+          // so consistency checks don't have to restart the whole default render.
+          if (this.#storeFramePending) this.#scheduleStores(lane)
+        }
         const current = this.#current
         const root = alternate(current)
         root.parent = null
@@ -1377,7 +1394,7 @@ class RuntimeRoot<I, C, H> {
         causes = this.#journalCauses[lane]
         journaled =
           journal?.(
-            lane === Store ? Transition : lane === Default ? 3 : lane,
+            lane === Store ? Transition : isDefault(lane) ? 3 : lane,
             causes,
             timing.renderMs,
             timing.yields,
@@ -1431,7 +1448,13 @@ class RuntimeRoot<I, C, H> {
       for (const [target, lanes] of waiting) {
         // a new boundary can resolve while the pass that captured it is still rendering.
         if (!target.mounted && !this.#work?.captures?.has(target)) continue
-        for (const retryLane of [Urgent, Store, Default, Transition] as const)
+        for (const retryLane of [
+          Urgent,
+          Store,
+          Default,
+          OtherDefault,
+          Transition,
+        ] as const)
           if (lanes & retryLane) this.#schedule(target, retryLane)
       }
     }
@@ -1513,7 +1536,7 @@ class RuntimeRoot<I, C, H> {
     const context = source !== fiber && pass.trace!.contextReaders?.has(fiber.owner)
     pass.trace!.renders.set(fiber, {
       name: componentName(fiber.type) ?? componentName(type) ?? 'Anonymous',
-      lane: pass.lane,
+      lane: isDefault(pass.lane) ? Default : pass.lane,
       hook: context ? 'useContext' : (cause?.hook ?? null),
       trigger: context ? 'context' : (cause?.trigger ?? 'render'),
       interaction: cause?.interaction ?? false,
