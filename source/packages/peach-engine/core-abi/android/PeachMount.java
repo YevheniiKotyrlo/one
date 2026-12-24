@@ -1872,7 +1872,8 @@ public final class PeachMount {
     registry.put(handle, props);
     V control = type.cast(view);
     // the keyboard moves focus past a disabled control, in sight or not
-    boolean waits = control.isEnabled() == enabled && outOfSight(control);
+    boolean waits = control.isEnabled() == enabled && !control.isImportantForAutofill()
+        && outOfSight(handle, control);
     ControlChange change = controlChanges.get(handle);
     if (change == null) {
       if (!waits) {
@@ -1891,16 +1892,18 @@ public final class PeachMount {
 
   // whether a control neither shows nor comes near showing, and nobody reads it. a picker, a sheet
   // and a dialog have a window of their own
-  private boolean outOfSight(View control) {
+  private boolean outOfSight(long handle, View control) {
     if (accessibilityEnabled || !control.hasWindowFocus() || control.getRootView() != root.getRootView()
-        || control.hasFocus() || control.isImportantForAutofill()
+        || control.hasFocus()
         || control instanceof PeachEditText && !((PeachEditText) control).isDOMInput()) return false;
+    // a turned view may show anywhere, and to say so itself a view makes a matrix each time
+    for (Node node = nodes.get(handle); node != null; node = nodes.get(node.parentHandle))
+      if (node.animationMatrix) return false;
     Rect bounds = controlBounds;
     bounds.set(0, 0, control.getWidth(), control.getHeight());
     for (View view = control; view != root && view.getParent() instanceof View; ) {
       if (view.getVisibility() != View.VISIBLE) return true;
-      // a turned or moving view may show anywhere
-      if (!view.getMatrix().isIdentity() || view.getAnimationMatrix() != null) return false;
+      if (!view.getMatrix().isIdentity()) return false;
       View parent = (View) view.getParent();
       bounds.offset(view.getLeft() - parent.getScrollX(), view.getTop() - parent.getScrollY());
       if (parent == root || parent instanceof ScrollView || parent instanceof HorizontalScrollView) {
@@ -1927,7 +1930,7 @@ public final class PeachMount {
   private boolean applyControlChanges() {
     for (int index = controlChanges.size() - 1; index >= 0; index--) {
       long handle = controlChanges.keyAt(index);
-      if (!outOfSight(view(handle))) applyControlChange(handle);
+      if (!outOfSight(handle, view(handle))) applyControlChange(handle);
     }
     if (controlChanges.size() == 0) root.getViewTreeObserver().removeOnPreDrawListener(applyControlChanges);
     return true;
