@@ -6,16 +6,19 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.Layout;
+import android.text.Selection;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -51,6 +54,8 @@ final class PeachEditText extends EditText {
   private int nativeTag = -1;
   private int domRevision = -1;
   private boolean applying;
+  // somebody was in the field since it last took a text whole, so its undo and the input method hold that text
+  private boolean visited;
   private boolean watchContentSize;
   private int contentWidth, contentHeight;
   private String submitBehavior;
@@ -360,6 +365,11 @@ final class PeachEditText extends EditText {
     events.send(node, name, payload);
   }
 
+  @Override protected void onFocusChanged(boolean focused, int direction, Rect previous) {
+    visited |= focused;
+    super.onFocusChanged(focused, direction, previous);
+  }
+
   @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
     super.onLayout(changed, left, top, right, bottom);
     reportContentSize();
@@ -504,17 +514,16 @@ final class PeachEditText extends EditText {
       setGravity((getGravity() & ~Gravity.VERTICAL_GRAVITY_MASK) | Gravity.TOP);
     setEnabled(editable);
     setFocusableInTouchMode(editable && props.optBoolean("focusable", true));
-    setMaxLines(multiline ? props.optInt("numberOfLines", Integer.MAX_VALUE) : 1);
+    int maxLines = multiline ? props.optInt("numberOfLines", Integer.MAX_VALUE) : 1;
+    // setMaxLines asks for a layout even with the number it has
+    if (getMaxLines() != maxLines) setMaxLines(maxLines);
     setImeOptions(imeOptions(props, multiline));
     int maxLength = props.optInt("maxLength", -1);
     setFilters(maxLength < 0 ? new InputFilter[] {domEdits}
         : new InputFilter[] {new InputFilter.LengthFilter(maxLength), domEdits});
     configureAutofill(props);
     if (marked == null && props.optInt("mostRecentEventCount") == eventCount
-        && !props.isNull("text")) {
-      String text = props.optString("text");
-      if (!text.contentEquals(getText())) setTextKeepState(text);
-    }
+        && !props.isNull("text")) replaceText(props.optString("text"));
     boolean shouldWatch = props.optBoolean("onContentSizeChange");
     if (watchContentSize != shouldWatch) {
       watchContentSize = shouldWatch;
@@ -522,6 +531,26 @@ final class PeachEditText extends EditText {
       reportContentSize();
     }
     applying = false;
+  }
+
+  private void replaceText(String next) {
+    Editable text = getText();
+    if (next.contentEquals(text)) return;
+    // a password shows a single character that comes in place
+    if (visited || getTransformationMethod() instanceof PasswordTransformationMethod) {
+      setTextKeepState(next);
+      visited = hasFocus();
+      return;
+    }
+    // setText would make a new editable, a new layout and a new input connection
+    int start = getSelectionStart(), end = getSelectionEnd();
+    InputFilter[] filters = text.getFilters();
+    // the view's own filters, as in setText. the text's also hold it to what the keyboard types
+    text.setFilters(getFilters());
+    text.replace(0, text.length(), next);
+    text.setFilters(filters);
+    int length = text.length();
+    if (start >= 0 && end >= 0) Selection.setSelection(text, Math.min(start, length), Math.min(end, length));
   }
 
   int nativeTag() { return nativeTag; }
@@ -554,10 +583,7 @@ final class PeachEditText extends EditText {
       blurInput();
     } else if ("setTextAndSelection".equals(name) && args.optInt(0, -1) == eventCount) {
       applying = true;
-      if (!args.isNull(1)) {
-        String text = args.optString(1);
-        if (!text.contentEquals(getText())) setTextKeepState(text);
-      }
+      if (!args.isNull(1)) replaceText(args.optString(1));
       int start = args.optInt(2, -1);
       int end = args.optInt(3, -1);
       int length = length();
