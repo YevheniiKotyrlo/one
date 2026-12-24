@@ -234,6 +234,7 @@ import {
 import {
   commitDOMChecked,
   commitDOMInput,
+  commitDOMInputs,
   domCheckedSeeded,
   domInputChecked,
   domInputSelection,
@@ -250,7 +251,7 @@ import {
   reviseDOMInputFocus,
   reviseDOMInputSelection,
 } from './dom-input'
-import { domDisabled } from './dom-state'
+import { domDisabled, type DOMStateChange } from './dom-state'
 import { domLabel, replaceDOMText, type SelectionMode } from './dom-text'
 import { createPeachDocument, type PeachDocument } from './dom-view-transition'
 import {
@@ -2280,6 +2281,8 @@ type Container = {
   resources: Map<string, PeachResource>
   pending: Set<PeachInstance>
   domControls: Set<PeachInstance>
+  // the changes of state a batch holds back for one transaction
+  stateChanges?: DOMStateChange[]
   // focus changes the core made during a commit, dispatched once its handles resolve
   coreCommitting: boolean
   focusChanges: PeachFocusChange[]
@@ -3337,16 +3340,20 @@ function radioGroup(radio: PeachInstance) {
 
 // a checked radio unchecks the rest of its group; one not committed yet
 // checks its own default against the group when it is
-function uncheckRadioGroup(radio: PeachInstance) {
+function uncheckRadioGroup(radio: PeachInstance, configure = configureDOMInput) {
   if (inputType(radio.dom?.props.type) !== 'radio') return
   for (const other of radioGroup(radio))
     if (other !== radio && domCheckedSeeded(other) && other.checked)
-      writeDOMInput(other, false, () => configureDOMInput(other))
+      writeDOMInput(other, false, () => configure(other))
 }
 
-function writeChecked(input: PeachInstance, checked: boolean) {
-  writeDOMInput(input, checked, () => configureDOMInput(input))
-  if (checked) uncheckRadioGroup(input)
+function writeChecked(
+  input: PeachInstance,
+  checked: boolean,
+  configure = configureDOMInput,
+) {
+  writeDOMInput(input, checked, () => configure(input))
+  if (checked) uncheckRadioGroup(input, configure)
 }
 
 // the browser sends submit, so it is trusted even after requestSubmit()
@@ -3407,12 +3414,15 @@ function resetForm(form: PeachInstance) {
   const event = domEvent('reset', form)
   dispatchDOMEvent(event)
   if (event.defaultPrevented) return
-  for (const node of form.container.nodes.values()) {
-    if (!isDOMInput(node.dom?.tag) || formOwner(node) !== form) continue
-    if (node.dom?.tag === 'input' && isCheckable(inputType(node.dom.props.type)))
-      writeChecked(node, node.defaultChecked)
-    else writeDOMInput(node, node.defaultValue, () => configureDOMInput(node))
-  }
+  const { container } = form
+  commitDOMInputs(container, configureDOMInput, (configure) => {
+    for (const node of container.nodes.values()) {
+      if (!isDOMInput(node.dom?.tag) || formOwner(node) !== form) continue
+      if (node.dom?.tag === 'input' && isCheckable(inputType(node.dom.props.type)))
+        writeChecked(node, node.defaultChecked, configure)
+      else writeDOMInput(node, node.defaultValue, () => configure(node))
+    }
+  })
 }
 
 function isFileInput(instance: PeachInstance) {
@@ -5631,13 +5641,22 @@ function flushCoreCommit(container: Container) {
     }
     for (const instance of renamedDOMControls(container))
       container.domControls.add(instance)
+    container.coreCommitting = true
+    try {
+      commitDOMInputs(container, configureDOMInput, (configure) => {
+        for (const instance of container.domControls) {
+          configureDOMButton(instance)
+          if (!isDOMInput(instance.dom?.tag)) continue
+          if (commitDOMChecked(instance)) uncheckRadioGroup(instance, configure)
+          configure(instance)
+        }
+      })
+    } finally {
+      container.coreCommitting = false
+    }
     for (const instance of container.domControls) {
       const change = () => dispatchDOMValue(instance)
-      configureDOMButton(instance)
-      if (isDOMInput(instance.dom?.tag)) {
-        if (commitDOMChecked(instance)) uncheckRadioGroup(instance)
-        configureDOMInput(instance)
-      } else if (instance.dom?.tag === 'progress')
+      if (instance.dom?.tag === 'progress')
         container.core.configureProgress?.(instance.node, {
           ...domProgress(instance),
           ...domControlName(instance),
