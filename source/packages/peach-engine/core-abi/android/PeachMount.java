@@ -168,21 +168,27 @@ public final class PeachMount {
     private Runnable playing;
     private float zoom = 1;
     private boolean repeat, pixelated, changing;
+    // whether it still draws the picture before, where that one lay
+    private boolean waiting;
     private Paint tilePaint;
 
     PictureView(Context context, PeachImageLoader loader) {
       super(context);
       setScaleType(ScaleType.MATRIX);
       this.loader = loader;
-      shown = loader.new ShownPicture(bitmap -> setPicture(new BitmapDrawable(getResources(), bitmap)));
+      shown = loader.new ShownPicture(bitmap ->
+          setPicture(bitmap == null ? null : new BitmapDrawable(getResources(), bitmap)));
     }
 
-    // place is where the whole picture lies in the view
-    void show(PeachImageLoader.Picture next, float left, float top, float width, float height,
+    // place is where the whole picture lies in the view. the picture before stays until this one is decoded, unless
+    // it was another item's, whose row this view was
+    void show(PeachImageLoader.Picture next, boolean recycled, float left, float top, float width, float height,
               boolean repeat, boolean pixelated, float zoom) {
       if (picture != next) {
-        end();
+        if (next == null || recycled) end();
+        else stop();
         picture = next;
+        waiting = getDrawable() != null;
       }
       place.set(left, top, left + width, top + height);
       this.zoom = zoom;
@@ -204,11 +210,15 @@ public final class PeachMount {
 
     void end() {
       picture = null;
+      stop();
+      setPicture(null);
+    }
+
+    private void stop() {
       shown.end();
       if (playing != null) playing.run();
       playing = null;
       if (getDrawable() instanceof Animatable) ((Animatable) getDrawable()).stop();
-      setPicture(null);
     }
 
     private void decode() {
@@ -219,7 +229,7 @@ public final class PeachMount {
       } else if (playing == null) {
         playing = loader.play(picture, frames -> {
           setPicture(frames);
-          ((Animatable) frames).start();
+          if (frames != null) ((Animatable) frames).start();
         });
       }
     }
@@ -227,6 +237,7 @@ public final class PeachMount {
     private void setPicture(Drawable drawable) {
       if (drawable != null) drawable.setFilterBitmap(!pixelated);
       if (tilePaint != null) tilePaint.setShader(null);
+      waiting = false;
       changing = true;
       setImageDrawable(drawable);
       changing = false;
@@ -240,7 +251,7 @@ public final class PeachMount {
 
     private void fit() {
       Drawable drawable = getDrawable();
-      if (drawable == null) return;
+      if (drawable == null || waiting) return;
       Matrix matrix = new Matrix();
       matrix.setScale(place.width() / drawable.getIntrinsicWidth(), place.height() / drawable.getIntrinsicHeight());
       matrix.postTranslate(place.left, place.top);
@@ -2592,8 +2603,9 @@ public final class PeachMount {
                     int accessibility, int interfaceStyle,
                     double x, double y, double width, double height, float opacity,
                     int background, int foreground, float fontSize, int fontWeight, boolean clips,
-                    int image, boolean pixelated, boolean imageRepeat, double imageX, double imageY,
-                    double imageWidth, double imageHeight, float[] transform, long backgroundRevision,
+                    int image, boolean imageRecycled, boolean pixelated, boolean imageRepeat,
+                    double imageX, double imageY, double imageWidth, double imageHeight,
+                    float[] transform, long backgroundRevision,
                     double scrollShift, double scrollAnchorThreshold,
                     double scrollX, double scrollY, long inlineTextRevision, float[] radii,
                     float outlineWidth, float outlineOffset, int outlineColor, int outlineStyle,
@@ -2936,7 +2948,7 @@ public final class PeachMount {
       ((PeachVector) view).update(core, handle, pixelWidth, pixelHeight, metrics.density);
     } else if (view instanceof PictureView) {
       float density = metrics.density;
-      ((PictureView) view).show(image == 0 ? null : images.apply(image), (float) imageX * density,
+      ((PictureView) view).show(image == 0 ? null : images.apply(image), imageRecycled, (float) imageX * density,
           (float) imageY * density, (float) imageWidth * density, (float) imageHeight * density,
           imageRepeat, pixelated, zoom(node));
     }

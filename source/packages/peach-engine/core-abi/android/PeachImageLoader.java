@@ -159,8 +159,9 @@ final class PeachImageLoader {
       if (latest != null && size.shapedAs(latest)) changed.accept(latest);
       decoding = decode(size, bitmap -> {
         decoding = null;
+        // one that fails leaves the bitmap of another size
+        if (bitmap != null || drawn == null) changed.accept(bitmap);
         drawn = size;
-        if (bitmap != null) changed.accept(bitmap);
         show(asked);
       });
     }
@@ -293,18 +294,20 @@ final class PeachImageLoader {
     };
   }
 
-  // gives an animated picture's frames to one element. ends with the runnable it returns
+  // gives an animated picture's frames to one element, or null where they cannot be decoded. ends with the runnable
+  // it returns
   Runnable play(Picture picture, Consumer<Drawable> display) {
     Size size = ownSize(picture);
     boolean[] ended = new boolean[1];
     Future<?> task = decoders.submit(() -> {
-      Drawable frames;
+      Drawable decoded;
       try {
-        frames = ImageDecoder.decodeDrawable(source(picture.encoded),
+        decoded = ImageDecoder.decodeDrawable(source(picture.encoded),
             (decoder, info, from) -> decoder.setTargetSize(size.width, size.height));
       } catch (IOException error) {
-        return;
+        decoded = null;
       }
+      Drawable frames = decoded;
       main.post(() -> {
         if (!closed && !ended[0]) display.accept(frames);
       });

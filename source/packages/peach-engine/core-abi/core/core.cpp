@@ -3423,7 +3423,7 @@ struct CoreListHost final : peach::list::Host {
         stack.pop_back();
         if (core->table->slot(slot).kind == PEACH_NODE_IMAGE) {
           peach::resources::recycle(*core->resources, slot);
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
           core->active->recycledImages.insert(slot);
 #endif
         }
