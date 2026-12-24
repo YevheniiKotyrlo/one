@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <climits>
 #include <map>
 #include <optional>
@@ -84,6 +85,18 @@ bool sameFace(const Face& a, const Face& b) {
       fields(a) == fields(b) && std::ranges::equal(a.variations, b.variations, [](const auto& left, const auto& right) {
         return left.axis == right.axis && left.value == right.value;
       });
+}
+
+// where a run's measurements are kept. sameFace settles whether two runs share them, so a style left
+// out here only sends both to one place
+uint64_t runKey(std::string_view text, const Face& block, const Face& run, bool rtl, bool firstLine) {
+  uint64_t key = std::hash<std::string_view>{}(text);
+  for (const double part : {run.fontSize, run.weight, run.letterSpacing, double(run.italic),
+           double(run.whiteSpace), block.fontSize, block.weight, block.lineHeight,
+           double(block.textIndent.value), double(block.whiteSpace), double(block.align), double(block.lineClamp),
+           double(block.ellipsizes), double(rtl), double(firstLine)})
+    key ^= std::hash<uint64_t>{}(std::bit_cast<uint64_t>(part)) + 0x9e3779b97f4a7c15 + (key << 6) + (key >> 2);
+  return key;
 }
 
 SkFontStyle fontStyle(const Face& face) {
@@ -886,7 +899,7 @@ class Paragraphs final : public Engine {
     fontBoxFonts_.reset();
     fontBoxFontGeneration_ = 0;
     nextFontBox_ = 0;
-    singleRuns_ = {};
+    singleRuns_.reset();
     runFonts_.reset();
     runFontGeneration_ = 0;
 #if defined(SK_BUILD_FOR_MAC) || defined(SK_BUILD_FOR_IOS)
@@ -1054,20 +1067,21 @@ class Paragraphs final : public Engine {
     if (!fonts) return nullptr;
     const uint64_t fontGen = source_.fontGeneration();
     if (fonts != runFonts_.get() || fontGen != runFontGeneration_) {
-      singleRuns_ = {};
+      singleRuns_.reset();
       runFonts_ = sk_ref_sp(fonts);
       runFontGeneration_ = fontGen;
     }
-    // identical runs can share both intrinsic measurements and placed glyphs
-    auto& entry = singleRuns_[std::hash<std::string_view>{}(text) % singleRuns_.size()];
     const bool rtl = source_.rightToLeft(container);
     Face blockStorage, runStorage;
     const Face& block = sourceFace(container, blockStorage);
     const Face& run = sourceFace(slot, runStorage);
+    // identical runs can share both intrinsic measurements and placed glyphs
+    const auto key = runKey(text, block, run, rtl, firstLine);
+    auto* entry = singleRuns_.find(key);
     if (!entry || entry->text != text || entry->rtl != rtl || entry->firstLine != firstLine ||
         !sameFace(entry->block, block) || !sameFace(entry->run, run))
-      entry.emplace(SingleRun{std::string(text), block, run, rtl, firstLine, {}, {}});
-    return &*entry;
+      entry = singleRuns_.insert_or_update(key, SingleRun{std::string(text), block, run, rtl, firstLine, {}, {}});
+    return entry;
   }
 
   void layoutItems(int32_t container, const std::vector<InlineItem>& items, double width, bool firstLine,
@@ -2162,7 +2176,8 @@ class Paragraphs final : public Engine {
   sk_sp<FontCollection> runFonts_;
   uint64_t runFontGeneration_ = 0;
   uint64_t nextInkRevision_ = 0;
-  std::array<std::optional<SingleRun>, 128> singleRuns_;
+  // the runs of a long list and of the page before it, so neither measures its own again
+  SkLRUCache<uint64_t, SingleRun> singleRuns_{1024};
   SkLRUCache<int32_t, Context> contexts_{512};
   std::unordered_map<int32_t, Context> coldContexts_;
 #if defined(SK_BUILD_FOR_MAC) || defined(SK_BUILD_FOR_IOS)
