@@ -611,8 +611,15 @@ public class PeachActivity extends PeachActivityBase {
     return windowRate;
   }
   private boolean started;
+  private final PeachHints hints = new PeachHints();
   private final PeachFrameLoop frames = new PeachFrameLoop(
-      time -> { if (attached) frame(time / 1_000_000.0, displayRefreshMs()); },
+      time -> {
+        if (!attached) return;
+        double refresh = displayRefreshMs();
+        hints.begin(this, refresh);
+        frame(time / 1_000_000.0, refresh);
+        hints.end();
+      },
       // an ask lays the window out, and the first frame is drawn in a layout
       () -> { if (!root.isInLayout()) windowRate().moved(); });
 
