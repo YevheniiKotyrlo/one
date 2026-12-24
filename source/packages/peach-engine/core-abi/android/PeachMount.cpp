@@ -209,9 +209,9 @@ void visit(void* user, const peach_mount_node* node) {
   const auto parentKey = mount.key(parent);
   auto& nodes = mount.published.nodes;
   // java places a view by its index among its mounted siblings, which one coming or going beside it
-  // moves. its place among all of them stays, so the others are not sent again
+  // moves. its order among all of them stays, so the others are not sent again
   auto& siblings = mount.children(parentKey);
-  const jint place = siblings.met++, index = siblings.mounted++;
+  const jint order = siblings.met++, index = siblings.mounted++;
   uint64_t textRevision = 0, textPaintRevision = 0, vectorRevision = 0;
   if (node->kind == PEACH_NODE_TEXT && !inlineRevision) {
     const peach_text_record* text;
@@ -235,7 +235,7 @@ void visit(void* user, const peach_mount_node* node) {
     else
       record[field++] = static_cast<uint64_t>(value);
   };
-  put(parentKey); put(place); put(kind); put(horizontal); put(cssScroll); put(semantic.flags);
+  put(parentKey); put(order); put(kind); put(horizontal); put(cssScroll); put(semantic.flags);
   put(node->interface_style); put(x); put(frame.y); put(frame.width); put(frame.height);
   put(node->opacity); put(color(node->background)); put(color(node->color)); put(node->font_size);
   put(weight); put(node->clips); put(image.resource); put(pixelated); put(image.repeat);
