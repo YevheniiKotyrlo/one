@@ -34,6 +34,7 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityNodeProvider;
+import android.view.animation.AnimationUtils;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -652,6 +653,7 @@ public final class PeachMount {
     boolean flinging, held, dragging, gliding;
     // a glide to a snap point, or a copy of the view's own coast, whose end android does not report
     OverScroller coast;
+    long stepped;
 
     PlainScrollDrag(long handle, boolean horizontal, boolean css) {
       this.handle = handle;
@@ -697,6 +699,10 @@ public final class PeachMount {
 
     void step(View view) {
       if (coast == null) return;
+      // a moving view steps once for the frame and again as it draws it
+      long time = AnimationUtils.currentAnimationTimeMillis();
+      if (time == stepped) return;
+      stepped = time;
       boolean running = coast.computeScrollOffset();
       if (gliding) view.scrollTo(horizontal ? coast.getCurrX() : 0, horizontal ? 0 : coast.getCurrX());
       int position = horizontal ? view.getScrollX() : view.getScrollY();
@@ -838,7 +844,9 @@ public final class PeachMount {
   private final ArrayList<ScrollCommand> scrollCommands = new ArrayList<>();
   private Node followedScroll;
   private final ArrayList<ScrollSeek> scrollSeeks = new ArrayList<>();
+  private final ArrayList<Node> movingScrolls = new ArrayList<>();
   private final ViewTreeObserver.OnPreDrawListener applyScrollCommands = this::applyScrollCommands;
+  private boolean heldDraw;
   private boolean viewTypesChanged = true;
   private boolean checkViewTypes;
   private boolean publishedAccessibilityClient;
@@ -860,13 +868,15 @@ public final class PeachMount {
 
   private static final int MOUNT_UNCHANGED = -1;
   private static final int MOUNT_PARTIAL = -2;
+  // where the published state counts the elements that went too far to keep a view, or came back
+  private static final int FAR_REVISION = 3;
   // the native side keeps what each node last published and sends only changed nodes
   private long published = createPublished();
   private final MutableLongList touched = new MutableLongList();
   private boolean partialPublish, needsFullPublish;
   // a transform of this publish draws an element larger than any before it did
   private boolean picturesZoomed;
-  private final long[] publishedState = new long[8];
+  private final long[] publishedState = new long[9];
   private Context darkContext, lightContext;
   private boolean publishedStateValid;
   private int publishedSurface;
@@ -1022,7 +1032,7 @@ public final class PeachMount {
       observer.removeOnPreDrawListener(applyScrollCommands);
       observer.addOnPreDrawListener(applyScrollCommands);
       root.requestLayout();
-    }
+    } else heldDraw = false;
     publishedDensity = density;
     publishedFontScale = fontScale;
     publishedStateValid = true;
@@ -1032,6 +1042,12 @@ public final class PeachMount {
   // nodes the native side no longer visits
   private void removed(long[] handles) {
     for (long handle : handles) staleHandles.add(handle);
+  }
+
+  // an element the native side goes on without a view for. its siblings are placed as if it were gone
+  private void leave(long handle) {
+    Node node = nodes.get(handle);
+    if (node != null) detach(node);
   }
 
   // the nodes whose children java places by call order, and those with new properties
@@ -1769,7 +1785,10 @@ public final class PeachMount {
   void recordScrollPhase(long handle, int phase, int x, int y, long time) {
     Node node = nodes.get(handle);
     if (node == null) return;
-    if (node.drawn != null && phase == PeachActivity.SCROLL_MOVED) node.drawn.position(x, y);
+    if (phase == PeachActivity.SCROLL_MOVED) {
+      if (node.drawn != null) node.drawn.position(x, y);
+      moving(node);
+    }
     if (phase == PeachActivity.SCROLL_MOMENTUM_BEGAN) {
       node.coastTime = time;
       node.coastPosition = node.view instanceof HorizontalScrollView ? x : y;
@@ -1825,6 +1844,21 @@ public final class PeachMount {
     activity.requestFrame();
   }
 
+  private void moving(Node node) {
+    if (!movingScrolls.contains(node)) movingScrolls.add(node);
+  }
+
+  // a view takes its coast's step as it draws, after the frame placed what follows the scroll. so one
+  // that moved takes its next step here, before that frame, and the step's report keeps it moving
+  void stepMovingScrolls() {
+    for (int i = movingScrolls.size() - 1; i >= 0; i--) {
+      Node node = movingScrolls.remove(i);
+      if (!node.view.isAttachedToWindow()) continue;
+      node.view.computeScroll();
+      if (node.sideways != null) node.sideways.computeScroll();
+    }
+  }
+
   boolean stepScrollSeeks() {
     // scroll reports can synchronously mount views and cancel or start seeks.
     for (int i = 0, count = scrollSeeks.size(); i < count; i++) {
@@ -1847,6 +1881,7 @@ public final class PeachMount {
       if (nodes.get(scrollAnchors.keyAt(i)) == node) applyScrollAnchor(node);
     }
     scrollAnchors.clear();
+    boolean jumps = false;
     for (ScrollCommand command : scrollCommands) {
       Node node = nodes.get(command.handle);
       if (node == null || !(node.view instanceof ScrollIndicators)) continue;
@@ -1863,17 +1898,26 @@ public final class PeachMount {
       if (node.view instanceof HorizontalScrollView) {
         HorizontalScrollView scroll = (HorizontalScrollView) node.view;
         int x = end ? node.children.getWidth() : pixels(command.x);
+        jumps |= !command.animated && Math.abs(x - scroll.getScrollX()) > scroll.getWidth() / 2;
         if (command.animated) scroll.smoothScrollTo(x, 0);
         else scroll.scrollTo(x, 0);
       } else {
         ScrollView scroll = (ScrollView) node.view;
         int y = end ? node.children.getHeight() : pixels(command.y);
+        jumps |= !command.animated && Math.abs(y - scroll.getScrollY()) > scroll.getHeight() / 2;
         if (command.animated) scroll.smoothScrollTo(0, y);
         else scroll.scrollTo(0, y);
       }
+      if (command.animated) {
+        moving(node);
+        ((PeachActivity) root.getContext()).requestFrame();
+      }
     }
     scrollCommands.clear();
-    return true;
+    // what a jump lands on may have no views yet, so the next frame makes them and is drawn in place of
+    // this one. the second of two jumps is drawn, or a page that jumps at every frame would stand still
+    heldDraw = jumps && !heldDraw && publishedState[FAR_REVISION] != 0;
+    return !heldDraw;
   }
 
   private void applyScrollAnchor(Node node) {
