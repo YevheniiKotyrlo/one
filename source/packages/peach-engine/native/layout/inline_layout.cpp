@@ -92,8 +92,8 @@ bool sameFace(const Face& a, const Face& b) {
 uint64_t runKey(std::string_view text, const Face& block, const Face& run, bool rtl, bool firstLine) {
   uint64_t key = std::hash<std::string_view>{}(text);
   for (const double part : {run.fontSize, run.weight, run.letterSpacing, double(run.italic),
-           double(run.whiteSpace), block.fontSize, block.weight, block.lineHeight, block.textIndent.value,
-           double(block.whiteSpace), double(block.align), double(block.lineClamp),
+           double(run.whiteSpace), block.fontSize, block.weight, block.lineHeight,
+           double(block.textIndent.value), double(block.whiteSpace), double(block.align), double(block.lineClamp),
            double(block.ellipsizes), double(rtl), double(firstLine)})
     key ^= std::hash<uint64_t>{}(std::bit_cast<uint64_t>(part)) + 0x9e3779b97f4a7c15 + (key << 6) + (key >> 2);
   return key;
