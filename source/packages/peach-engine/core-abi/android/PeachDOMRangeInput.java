@@ -3,6 +3,7 @@ package dev.peach.core;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.os.Build;
+import android.view.View;
 import android.widget.SeekBar;
 import java.util.function.BiConsumer;
 
@@ -15,6 +16,7 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
   private final BiConsumer<String, String> emit;
   private int revision = -1, eventCount;
   private double value, min, unit;
+  private boolean tinted;
 
   static final class Props {
     final int revision, acknowledged;
@@ -46,7 +48,8 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
   void configure(Props next) {
     if (next.revision != revision) {
       revision = next.revision;
-      eventCount = 0;
+      // a view that takes another's place counts on from what script has seen
+      eventCount = next.acknowledged;
       value = next.value;
     } else if (next.acknowledged >= eventCount) value = next.value;
     final double span = next.max - next.min;
@@ -60,7 +63,14 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
       setProgressTintList(ColorStateList.valueOf(next.tint));
       setThumbTintList(ColorStateList.valueOf(next.tint));
     }
+    tinted = next.tint != null;
     setEnabled(!next.disabled);
+  }
+
+  // a tint list taken off again takes the drawable's own colors with it, so a control that loses its tint is a new view
+  static boolean shows(View view, Props props) {
+    if (props == null) return !(view instanceof PeachDOMRangeInput);
+    return view instanceof PeachDOMRangeInput && (props.tint != null || !((PeachDOMRangeInput) view).tinted);
   }
 
   @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {

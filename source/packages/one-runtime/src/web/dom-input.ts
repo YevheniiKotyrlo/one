@@ -368,7 +368,7 @@ export function commitDOMInput(
     writeDOMText(instance, TextCommand.clear)
   if (isPaintedInput(type)) {
     if (previous && previous.type !== 'hidden') {
-      core.clearDOMControl?.(instance.node)
+      core.clearDOMControl?.(instance.node, true)
       inputs.set(instance, {
         ...previous,
         type,
@@ -548,7 +548,7 @@ export function commitDOMInput(
     setDOMState(instance.container, instance.node, PLACEHOLDER_SHOWN, placeholderShown)
   }
   if (!nativeInput) {
-    if (previous?.spec !== undefined) core.clearDOMControl?.(instance.node)
+    if (previous?.spec !== undefined) core.clearDOMControl?.(instance.node, true)
     state.spec = undefined
     return
   }

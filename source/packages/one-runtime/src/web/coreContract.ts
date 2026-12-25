@@ -88,6 +88,7 @@ export const EventType = {
   contextMenu: 22,
   valuesChanged: 23,
   cssMotion: 24,
+  controlStyle: 25,
 } as const
 export type EventType = (typeof EventType)[keyof typeof EventType]
 
@@ -391,6 +392,7 @@ export type PeachEvent =
   | PeachCssMotionEvent
   | (EventBase & { type: typeof EventType.textSelect })
   | (EventBase & { type: typeof EventType.textLink })
+  | (EventBase & { type: typeof EventType.controlStyle })
   | (EventBase & {
       type: typeof EventType.contextMenu
       surfaceX: number
@@ -780,7 +782,8 @@ export interface NativeControlHost {
     spec: DOMTextInputSpec,
     ...events: DOMInputEvents
   ): void
-  clearDOMControl?(node: PeachNode): void
+  // `stays` where the node goes on without the control, which else leaves with it
+  clearDOMControl?(node: PeachNode, stays?: boolean): void
   // a button element, whose host draws the system's button when the core asks for it
   configureButton?(node: PeachNode): void
   queueNativeContainer?(
