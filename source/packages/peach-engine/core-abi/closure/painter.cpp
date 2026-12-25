@@ -1964,6 +1964,10 @@ static void updateBackgroundTextClip(peach_core* core, int slot) {
   if (background->textClip == path) return;
   background->textClip = std::move(path);
   peach_paint::retainedChanged(slot);
+#if defined(__ANDROID__)
+  // the host reads the background again
+  core->cold[slot].localPaintRevision = ++core->paintGen;
+#endif
   layersChanged(core, slot);
 }
 
@@ -2221,12 +2225,28 @@ bool painterBorderImagePaint(peach_core* core, int slot, std::vector<double>& pa
   return false;
 #endif
 }
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
 static void appendLayerPaintPath(std::vector<double>& paint, peach_composite::PaintKind kind,
                                  const SkPath& path, double scale) {
   using namespace peach_composite;
   const size_t start = paint.size();
   paint.insert(paint.end(), {double(kind), 0, double(path.getFillType() == SkPathFillType::kEvenOdd)});
+#if defined(__ANDROID__)
+  // android clips to a round rectangle it is told of without a stencil as large as the window
+  SkRect oval;
+  SkRRect round;
+  if (path.isOval(&oval)) round = SkRRect::MakeOval(oval);
+  if (path.isRRect(&round) || !round.isEmpty()) {
+    const auto& box = round.rect();
+    paint.insert(paint.end(), {double(kClipRound), box.left() * scale, box.top() * scale,
+        box.right() * scale, box.bottom() * scale});
+    for (const auto corner : {SkRRect::kUpperLeft_Corner, SkRRect::kUpperRight_Corner,
+                              SkRRect::kLowerRight_Corner, SkRRect::kLowerLeft_Corner})
+      paint.insert(paint.end(), {round.radii(corner).x() * scale, round.radii(corner).y() * scale});
+    paint[start + 1] = paint.size() - start - 2;
+    return;
+  }
+#endif
   const auto command = [&](ClipPathVerb verb, const SkPoint* points) {
     paint.push_back(verb);
     for (int i = 0; i < kClipCoordinates[verb] / 2; ++i) {
@@ -2253,6 +2273,100 @@ void painterBackgroundTextPaint(peach_core* core, int slot, std::vector<double>&
   appendLayerPaintPath(paint, peach_composite::kPaintBackgroundTextClipItem,
       background->textClip.makeOffset(-scroll[0], -scroll[1]), core->active->device.scale);
 }
+void painterClipPath(peach_core* core, int slot, std::vector<double>& paint) {
+  namespace clip = peach_paint::css_clip;
+  if (!peach_paint::nodeFacts(slot).cssClip) return;
+  const auto* lanes = core->table->doubles(slot);
+  const float width = lanes[peach_scene::kWidth], height = lanes[peach_scene::kHeight];
+  const auto append = [&](const SkPath& path) {
+    appendLayerPaintPath(paint, peach_composite::kPaintClipPathItem, path, core->active->device.scale);
+  };
+  const auto& shape = clip::shapes.at(slot);
+  if (shape.legacy) {
+    const auto rect = clip::legacyRect(shape, width, height);
+    append(rect.isEmpty() ? SkPath() : SkPath::Rect(rect));
+  }
+  if (shape.type != 'n') append(clip::resolve(slot, width, height, lanes + peach_scene::kRadii));
+}
+#endif
+#if defined(SK_BUILD_FOR_IOS) || defined(__ANDROID__)
+static bool appendMaskLayers(peach_core* core, int slot, std::vector<double>& paint) {
+  using namespace peach_composite;
+  namespace style = peach_style_store;
+  const auto* lanes = core->table->doubles(slot);
+  const float width = lanes[peach_scene::kWidth], height = lanes[peach_scene::kHeight];
+  const double scale = core->active->device.scale;
+  const size_t count = style::gradientMaskCount(slot);
+  const auto& resources = core->painter->maskResources;
+  const auto images = resources.find(slot);
+  double content[4]{}, border[4]{};
+  bool readInsets = false;
+  const auto box = [&](int geometry) {
+    if (geometry && !readInsets) {
+      peach_layout::contentInsets(slot, content, border);
+      readInsets = true;
+    }
+    const auto* edges = geometry == 1 ? border : content;
+    return geometry ? SkRect::MakeLTRB(edges[3], edges[0], width - edges[1], height - edges[2]) : SkRect::MakeWH(width, height);
+  };
+  for (size_t i = count; i-- > 0;) {
+    const auto options = style::gradientMaskOptions(slot, i);
+    const int op = i + 1 == count ? 0 : options.composite;
+    const auto* image = images == resources.end() ? nullptr : resourceOf(core, images->second[i]);
+    const bool luminance = options.mode == style::MaskMode::Luminance;
+#if defined(__ANDROID__)
+    // the host's view fills itself with one shader of all the gradients
+    if (image || luminance || options.clip) return false;
+#else
+    if (options.clip == 3 || op == 1 || op == 3 || (image && image->svg && image->svg->hasMaskSource)) return false;
+#endif
+    const auto origin = box(options.origin), maskClip = box(options.clip);
+    style::GradientTilePlan tiles;
+    if (maskClip.isEmpty() || (image && image->state != Resource::loaded) ||
+        !style::gradientTilePlan(slot, i, maskClip.left(), maskClip.top(), maskClip.width(), maskClip.height(),
+            origin.left() - maskClip.left(), origin.top() - maskClip.top(), maskClip.right() - origin.right(),
+            maskClip.bottom() - origin.bottom(), tiles, true, image ? image->width : 0, image ? image->height : 0)) {
+#if defined(__ANDROID__)
+      return false;
+#else
+      paint.insert(paint.end(), {kPaintGradientMaskItem, 1, double(op)});
+      continue;
+#endif
+    }
+#if defined(__ANDROID__)
+    if (tiles.countX != 1 || tiles.countY != 1 || tiles.firstX > 0 || tiles.firstY > 0 ||
+        tiles.firstX + tiles.tileW < width || tiles.firstY + tiles.tileH < height) return false;
+#endif
+    const double prefix[]{double(op), maskClip.left() * scale, maskClip.top() * scale,
+        maskClip.width() * scale, maskClip.height() * scale};
+    if (image) {
+      paint.insert(paint.end(), {kPaintImageMaskItem, 15});
+      paint.insert(paint.end(), std::begin(prefix), std::end(prefix));
+      paint.insert(paint.end(), {double(luminance), double(image->id)});
+      appendLayerTiles(paint, tiles, width, height);
+      continue;
+    }
+    const auto gradient = style::gradientPaintForTile(slot, false, i, tiles.tileW, tiles.tileH, true);
+#if !defined(__ANDROID__)
+    if (gradient.locations.empty()) {
+      paint.insert(paint.end(), {kPaintGradientMaskItem, 1, double(op)});
+      continue;
+    }
+#endif
+    if (!appendLayerGradient(paint, gradient, width, height, &tiles, kPaintGradientMaskItem,
+        prefix, {}, luminance)) return false;
+  }
+  return true;
+}
+// the layers of a mask as paint items; false, with none of them, for one that only the core's painter draws
+bool painterMaskLayers(peach_core* core, int slot, std::vector<double>& paint) {
+  std::vector<double> items;
+  if (!appendMaskLayers(core, slot, items)) return false;
+  paint.insert(paint.end(), items.begin(), items.end());
+  return true;
+}
+#endif
+#if defined(__APPLE__)
 // a css inline box that wraps fills only its line fragments, rounded where the
 // box starts and ends, so its frame never covers the text beside it
 bool painterInlineFillClip(peach_core* core, int slot, std::vector<double>& paint) {
@@ -2276,82 +2390,11 @@ bool painterInlineFillClip(peach_core* core, int slot, std::vector<double>& pain
 }
 void painterLayerMasks(peach_core* core, int slot, std::vector<double>& paint) {
 #if defined(SK_BUILD_FOR_IOS)
-  namespace clip = peach_paint::css_clip;
-  using namespace peach_composite;
+  painterClipPath(core, slot, paint);
   const auto* lanes = core->table->doubles(slot);
-  const float width = lanes[peach_scene::kWidth], height = lanes[peach_scene::kHeight];
-  const double scale = core->active->device.scale;
-  const auto append = [&](const SkPath& path) { appendLayerPaintPath(paint, kPaintClipPathItem, path, scale); };
-  if (peach_paint::nodeFacts(slot).cssClip) {
-    const auto& shape = clip::shapes.at(slot);
-    if (shape.legacy) {
-      const auto rect = clip::legacyRect(shape, width, height);
-      append(rect.isEmpty() ? SkPath() : SkPath::Rect(rect));
-    }
-    if (shape.type != 'n') append(clip::resolve(slot, width, height, lanes + peach_scene::kRadii));
-  }
-  namespace style = peach_style_store;
-  if (!peach_paint::nodeFacts(slot).gradientMask || width <= 0 || height <= 0) return;
-  const size_t count = style::gradientMaskCount(slot);
-  const size_t first = paint.size();
-  const auto raster = [&] {
-    paint.resize(first);
-    paint.insert(paint.end(), {kPaintRasterMaskItem, 2, double(slot), lanes[peach_scene::kSelfGen]});
-  };
-  const auto& resources = core->painter->maskResources;
-  const auto images = resources.find(slot);
-  double content[4]{}, border[4]{};
-  bool readInsets = false;
-  const auto box = [&](int geometry) {
-    if (geometry && !readInsets) {
-      peach_layout::contentInsets(slot, content, border);
-      readInsets = true;
-    }
-    const auto* edges = geometry == 1 ? border : content;
-    return geometry ? SkRect::MakeLTRB(edges[3], edges[0], width - edges[1], height - edges[2]) : SkRect::MakeWH(width, height);
-  };
-  for (size_t i = count; i-- > 0;) {
-    const auto options = style::gradientMaskOptions(slot, i);
-    const int op = i + 1 == count ? 0 : options.composite;
-    if (options.clip == 3 || op == 1 || op == 3) {
-      raster();
-      return;
-    }
-    const auto origin = box(options.origin), maskClip = box(options.clip);
-    const auto* image = images == resources.end() ? nullptr : resourceOf(core, images->second[i]);
-    if (image && image->svg && image->svg->hasMaskSource) {
-      raster();
-      return;
-    }
-    const bool luminance = options.mode == style::MaskMode::Luminance;
-    style::GradientTilePlan tiles;
-    if (maskClip.isEmpty() || (image && image->state != Resource::loaded) ||
-        !style::gradientTilePlan(slot, i, maskClip.left(), maskClip.top(), maskClip.width(), maskClip.height(),
-            origin.left() - maskClip.left(), origin.top() - maskClip.top(), maskClip.right() - origin.right(),
-            maskClip.bottom() - origin.bottom(), tiles, true, image ? image->width : 0, image ? image->height : 0)) {
-      paint.insert(paint.end(), {kPaintGradientMaskItem, 1, double(op)});
-      continue;
-    }
-    const double prefix[]{double(op), maskClip.left() * scale, maskClip.top() * scale,
-        maskClip.width() * scale, maskClip.height() * scale};
-    if (image) {
-      paint.insert(paint.end(), {kPaintImageMaskItem, 15});
-      paint.insert(paint.end(), std::begin(prefix), std::end(prefix));
-      paint.insert(paint.end(), {double(luminance), double(image->id)});
-      appendLayerTiles(paint, tiles, width, height);
-      continue;
-    }
-    const auto gradient = style::gradientPaintForTile(slot, false, i, tiles.tileW, tiles.tileH, true);
-    if (gradient.locations.empty()) {
-      paint.insert(paint.end(), {kPaintGradientMaskItem, 1, double(op)});
-      continue;
-    }
-    if (!appendLayerGradient(paint, gradient, width, height, &tiles, kPaintGradientMaskItem,
-        prefix, {}, luminance)) {
-      raster();
-      return;
-    }
-  }
+  if (!peach_paint::nodeFacts(slot).gradientMask || lanes[peach_scene::kWidth] <= 0 ||
+      lanes[peach_scene::kHeight] <= 0 || painterMaskLayers(core, slot, paint)) return;
+  paint.insert(paint.end(), {peach_composite::kPaintRasterMaskItem, 2, double(slot), lanes[peach_scene::kSelfGen]});
 #endif
 }
 #endif
@@ -2496,7 +2539,7 @@ static void installPaintImage(peach_core* core, peach_resource id, sk_sp<SkImage
     mask.valid = false;
     peach_paint::retainedChanged(slot);
     paintChanged(core, slot);
-#if defined(SK_BUILD_FOR_IOS)
+#if defined(SK_BUILD_FOR_IOS) || defined(__ANDROID__)
     layersChanged(core, slot);
 #endif
   }
@@ -2661,7 +2704,7 @@ void painterResourceSettled(peach_core* core, peach_resource id) {
       peach_paint::retainedChanged(slot);
     }
     paintChanged(core, slot);
-#if defined(SK_BUILD_FOR_IOS)
+#if defined(SK_BUILD_FOR_IOS) || defined(__ANDROID__)
     layersChanged(core, slot);
 #endif
   }

@@ -90,6 +90,8 @@ constexpr int kPaintKindMask = ~(kPaintBackgroundClips | kPaintNearest);
 
 enum ClipPathVerb : int { kClipMove, kClipLine, kClipQuad, kClipCubic, kClipClose };
 constexpr int kClipCoordinates[] = {2, 2, 4, 6, 0};
+// a round rectangle in place of verbs, for android alone: its edges, then two radii a corner from the top left
+constexpr int kClipRound = 5;
 
 enum GradientPaintShape : int { kGradientRadial = 1, kGradientConic };
 

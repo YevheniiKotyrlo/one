@@ -34,6 +34,8 @@ void layersAppearanceChanged(peach_core* core, int slot);
 void layersHitChanged(peach_core* core, int slot);
 void layersPaintChanged(peach_core* core, int slot);
 void layersProjectedPlacementChanged(peach_core* core, int slot);
+// a box's fill as a paint item, with the edges its background-clip leaves it
+void layersFillPaint(peach_core* core, int slot, std::vector<double>& paint);
 void layersInlineTintChanged(peach_core* core, int slot);
 void layersTransformChanged(peach_core* core, int slot);
 void layersNativeScrolled(peach_core* core, int slot, double x, double y);
@@ -46,7 +48,7 @@ void layersRetire(peach_core* core, int slot);
 void scrollNodeValues(peach_core* core, int slot, double node, std::vector<double>& out);
 void layersDestroy(peach_core* core);
 bool layersDrawsContent(peach_core* core, peach_node node);
-// the node has an effect that only the core's own painter draws, never a platform view
+// the node has an effect that takes the core's own painter in a scroller
 bool layersPaintEffect(peach_core* core, int slot);
 // the axis a platform scroll view moves this css scroller on (0 x, 1 y, 2 both), or -1. its style alone
 // decides, since the view is made for the axis, and a drag on it ends with the view

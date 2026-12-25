@@ -272,10 +272,21 @@ final class PeachText {
     }
   }
 
-  static final class InlineLabel extends View {
+  static final class InlineLabel extends View implements PeachEffects.SelfDrawn {
+    private PeachEffects effects;
     private final InlineInk inline = new InlineInk();
 
     InlineLabel(Context context) { super(context); }
+
+    @Override public void setEffects(PeachEffects next) {
+      effects = next;
+      invalidate();
+    }
+
+    @Override public void draw(Canvas canvas) {
+      if (effects == null) super.draw(canvas);
+      else effects.draw(canvas, this, super::draw);
+    }
 
     void update(long core, long node, long revision, int color) {
       inline.update(this, core, node, revision, color);
@@ -329,7 +340,8 @@ final class PeachText {
     }
   }
 
-  static final class ParagraphLabel extends View {
+  static final class ParagraphLabel extends View implements PeachEffects.SelfDrawn {
+    private PeachEffects effects;
     private final ParagraphRenderer renderer;
     private Paragraph paragraph;
     private float[] selectionRects;
@@ -339,6 +351,16 @@ final class PeachText {
     ParagraphLabel(Context context, ParagraphRenderer renderer) {
       super(context);
       this.renderer = renderer;
+    }
+
+    @Override public void setEffects(PeachEffects next) {
+      effects = next;
+      invalidate();
+    }
+
+    @Override public void draw(Canvas canvas) {
+      if (effects == null) super.draw(canvas);
+      else effects.draw(canvas, this, super::draw);
     }
 
     void update(long core, long node, Paragraph paragraph, float density) {
@@ -387,7 +409,8 @@ final class PeachText {
     }
   }
 
-  static final class Label extends TextView {
+  static final class Label extends TextView implements PeachEffects.SelfDrawn {
+    private PeachEffects effects;
     private InlineInk inline;
     private boolean measureTextLayout = true;
     private float[] selectionRects;
@@ -397,6 +420,16 @@ final class PeachText {
     Label(Context context) {
       super(context);
       setGravity(Gravity.TOP | Gravity.START);
+    }
+
+    @Override public void setEffects(PeachEffects next) {
+      effects = next;
+      invalidate();
+    }
+
+    @Override public void draw(Canvas canvas) {
+      if (effects == null) super.draw(canvas);
+      else effects.draw(canvas, this, super::draw);
     }
 
     @Override protected void onMeasure(int width, int height) {

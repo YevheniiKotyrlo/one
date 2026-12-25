@@ -591,6 +591,10 @@ void painterGradientPaint(peach_core* core, int slot, std::vector<double>& paint
 void painterBackgroundTextPaint(peach_core* core, int slot, std::vector<double>& paint);
 bool painterInlineFillClip(peach_core* core, int slot, std::vector<double>& paint);
 bool painterBorderImagePaint(peach_core* core, int slot, std::vector<double>& paint);
+#if defined(__APPLE__) || defined(__ANDROID__)
+void painterClipPath(peach_core* core, int slot, std::vector<double>& paint);
+bool painterMaskLayers(peach_core* core, int slot, std::vector<double>& paint);
+#endif
 #if defined(__APPLE__)
 void painterLayerMasks(peach_core* core, int slot, std::vector<double>& paint);
 #endif
