@@ -1,0 +1,32 @@
+@property --gap { syntax: '<length>'; inherits: true; initial-value: 0px }
+@property --gaps { syntax: '<length>+'; inherits: true; initial-value: 0px }
+@property --inset { syntax: '<length-percentage>'; inherits: true; initial-value: 0px }
+@property --own { syntax: '<length>'; inherits: false; initial-value: 5px }
+
+.small { font-size: 10px }
+.large { font-size: 20px }
+.tall { line-height: 30px }
+.low { line-height: 12px }
+
+.em { --gap: 2em }
+.sum { --gap: calc(1em + 2px) }
+.glyphs { --gap: 2ch }
+.lines { --gap: 2lh }
+.root { --gap: 2rem }
+.share { --inset: calc(10% + 1em) }
+.list { --gaps: 1em 2em }
+.half { --gap: 50cqw }
+.sized { --size: 20px; font-size: var(--size); --gap: 2em }
+.spaced { --gap: 2em; line-height: var(--gap); --inset: 1lh; --plain: var(--inset) }
+.handed { --plain: var(--gap) }
+.kept { --own: 3em; --plain: var(--own) }
+
+.loop { --own: 10em; font-size: var(--own); width: var(--own) }
+.rooted { --own: 2rem; font-size: var(--own) }
+.chase { --gap: 3em; --own: 2em; font-size: var(--own) }
+
+.gap { width: var(--gap) }
+.plain { width: var(--plain) }
+.frame { container-type: inline-size }
+@container style(--gap: 2em) { .declared { width: 7px } }
+@container style(--gap: 40px) { .measured { width: 8px } }
