@@ -383,6 +383,13 @@ struct peach_core_impl::LayerStream {
     if (!mask || !platformFactCounts[__builtin_ctz(mask)]) return false;
     return (facts(node) & mask) != 0;
   }
+  // a platform part can draw anywhere, as a menu or a presented screen does, unless the host says it is framed.
+  // a framed one is a leaf, so that it would place its children means nothing
+  bool drawsPastFrame(peach_node node) const {
+    const uint8_t own = facts(node);
+    if (!(own & uint8_t(LayerPlatformFact::framed))) return own != 0;
+    return own & (uint8_t(LayerPlatformFact::input) | uint8_t(LayerPlatformFact::capture));
+  }
   void setFactBits(peach_node node, uint8_t previous, uint8_t next) {
     for (uint8_t diff = previous ^ next; diff; diff &= uint8_t(diff - 1)) {
       const int bit = __builtin_ctz(diff);
@@ -415,7 +422,7 @@ struct peach_core_impl::LayerStream {
     if (info.state != peach_core_scene::State::live || node.textAttachmentClipped || i[kPaintKind] == kKindSkip)
       return entry.extent = peach_damage::kNoDamage;
     if (node.hasMotions() || (node.listRow && listPinned(core, slot)) ||
-        (!platformFacts.empty() && facts(core->table->handle(slot))) || focusedInput(core, slot) ||
+        drawsPastFrame(core->table->handle(slot)) || focusedInput(core, slot) ||
         i[kTextRole] == kTextAttachment || mountScrollViewport(core, slot, projectPeers) ||
         (!contactSlots.empty() && std::binary_search(contactSlots.begin(), contactSlots.end(), slot)))
       return entry.extent = peach_damage::kFullDamage;
