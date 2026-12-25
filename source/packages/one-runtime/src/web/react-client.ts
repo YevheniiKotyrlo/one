@@ -5457,7 +5457,7 @@ function remove(
         child.offscreen && !container.unmounting && preparedBranchOwners.has(child)
       const nativeRoot = child.node
       const retirement: NativeRetirement | undefined =
-        (process.env.ONE_PLATFORM === 'ios' || process.env.ONE_PLATFORM === 'android') &&
+        process.env.ONE_PLATFORM === 'ios' &&
         container.core.applyCommit &&
         child.dom &&
         child.children.length > 0 &&
