@@ -2453,9 +2453,9 @@ void painterImage(peach_core* core, int slot) {
   if (placed && !image) {
     const auto* resource = resourceOf(core, draw.image);
     if (resource && resource->svg) {
-      auto raster = resource->svg->raster(SkSize::Make(resource->width, resource->height), 1);
-      image = raster.get();
-      if (raster) installPaintImage(core, resource->id, std::move(raster));
+      auto drawing = resource->svg->image();
+      image = drawing.get();
+      if (drawing) installPaintImage(core, resource->id, std::move(drawing));
     }
   }
 #if defined(PEACH_CORE_GPU)
