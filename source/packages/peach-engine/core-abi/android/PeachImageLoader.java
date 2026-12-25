@@ -41,10 +41,11 @@ final class PeachImageLoader {
   private static final int KEPT_PREFETCHES = 16 * 1024 * 1024;
   // the most pixels a picture is decoded to. android refuses to draw one of a little more
   private static final double MOST = 4096 * 4096;
-  // the pixels of an icon or an avatar, which the load decodes whole, so it shows in the frame that lays it out
-  private static final int SMALL = 256 * 256;
-  // the pixels from which a picture is kept once nothing shows it. a smaller one is soon decoded again
-  private static final int KEPT = 512 * 512;
+  // the pixels from which a picture is decoded at the size it is shown, and kept once nothing shows it. the load decodes
+  // a smaller one whole, so it shows in the frame that lays it out
+  private static final int LARGE = 512 * 512;
+  // the pixels from which the load leaves an svg undrawn, since one's drawing can take longer than a bitmap's decode
+  private static final int LARGE_SVG = 256 * 256;
   // an svg's parse takes about this many times its text
   private static final int SVG_PARSE_COST = 8;
 
@@ -92,7 +93,9 @@ final class PeachImageLoader {
     // one the core parses and draws, since android cannot decode it
     final boolean svg;
     private boolean kept;
+    // a small one's bitmap at its own size
     private Bitmap small;
+    private Size smallSize;
     // the bitmap decoded last, which a new element shows until it has its own
     private WeakReference<Bitmap> latest = new WeakReference<>(null);
     private Size latestSize;
@@ -103,6 +106,11 @@ final class PeachImageLoader {
       this.height = height;
       this.animated = animated;
       this.svg = svg;
+    }
+
+    private void small(Size size, Bitmap bitmap) {
+      smallSize = size;
+      small = bitmap;
     }
 
     private void decoded(Size size, Bitmap bitmap) {
@@ -215,15 +223,22 @@ final class PeachImageLoader {
       this.picture = picture;
       asked = size;
       if (decoding != null || (drawn != null && drawn.serves(size))) return;
-      Bitmap latest = drawn == null ? picture.latest.get() : null;
-      boolean served = latest != null && picture.latestSize.serves(size);
-      Bitmap ready = served ? latest : decoded.get(size);
-      if (ready != null) {
-        drawn = served ? picture.latestSize : size;
-        changed.accept(ready);
+      Bitmap latest = picture.latest.get(), small = picture.small;
+      if (small != null && picture.smallSize.serves(size)) {
+        take(picture.smallSize, small);
         return;
       }
-      if (latest != null && size.shapedAs(latest)) changed.accept(latest);
+      if (latest != null && picture.latestSize.serves(size)) {
+        take(picture.latestSize, latest);
+        return;
+      }
+      Bitmap kept = decoded.get(size);
+      if (kept != null) {
+        take(size, kept);
+        return;
+      }
+      Bitmap meanwhile = latest != null ? latest : small;
+      if (drawn == null && meanwhile != null && size.shapedAs(meanwhile)) changed.accept(meanwhile);
       decoding = decode(picture, size, bitmap -> {
         decoding = null;
         // one that fails leaves the bitmap of another size
@@ -231,6 +246,11 @@ final class PeachImageLoader {
         drawn = size;
         show(this.picture, asked);
       });
+    }
+
+    private void take(Size size, Bitmap bitmap) {
+      drawn = size;
+      changed.accept(bitmap);
     }
 
     // the element shows another picture, or none
@@ -345,9 +365,9 @@ final class PeachImageLoader {
   Size size(Picture picture, float width, float height, float zoom) {
     if (picture.svg) {
       Size asked = new Size(picture, width * zoom, height * zoom, width / metrics.density, height / metrics.density);
-      return picture.small != null && asked.fits(picture.small) ? ownSize(picture) : asked;
+      return picture.small != null && asked.fits(picture.small) ? picture.smallSize : asked;
     }
-    if (picture.small != null) return ownSize(picture);
+    if (picture.small != null) return picture.smallSize;
     float scale = Math.min(1, zoom * Math.max(width / picture.width, height / picture.height));
     return new Size(picture, picture.width * scale, picture.height * scale, 0, 0);
   }
@@ -369,8 +389,7 @@ final class PeachImageLoader {
         waiting.remove(size, decode);
         if (bitmap != null) {
           if (picture.kept) decoded.put(size, bitmap);
-          // a small one's own bitmap serves the most elements
-          if (picture.small == null) picture.decoded(size, bitmap);
+          picture.decoded(size, bitmap);
         }
         for (Consumer<Bitmap> element : decode.elements) element.accept(bitmap);
       });
@@ -531,12 +550,11 @@ final class PeachImageLoader {
   private Picture picture(byte[] encoded) throws IOException {
     try {
       Bitmap small = unscaled(ImageDecoder.decodeBitmap(source(encoded), (decoder, info, from) -> {
-        if (info.isAnimated() || (long) info.getSize().getWidth() * info.getSize().getHeight() > SMALL)
+        if (info.isAnimated() || (long) info.getSize().getWidth() * info.getSize().getHeight() >= LARGE)
           throw new Header(info);
       }));
       Picture picture = new Picture(null, small.getWidth(), small.getHeight(), false, false);
-      picture.small = small;
-      picture.decoded(ownSize(picture), small);
+      picture.small(ownSize(picture), small);
       return picture;
     } catch (Header header) {
       return new Picture(encoded, header.width, header.height, header.animated, false);
@@ -553,14 +571,14 @@ final class PeachImageLoader {
       int[] size = PeachVector.svgSize(svg);
       Picture picture = new Picture(encoded, size[0], size[1], false, true);
       Size own = ownSize(picture);
-      if (own.pixels() <= SMALL && (picture.small = drawn(svg, own)) != null) picture.decoded(own, picture.small);
+      if (own.pixels() < LARGE_SVG) picture.small(own, drawn(svg, own));
       return loaded(address, picture, encoded, svg);
     }
   }
 
   private LoadedPicture loaded(Address address, Picture picture, byte[] encoded, long svg) {
     long bytes = 0;
-    if (picture != null && ownSize(picture).pixels() >= KEPT && lasts(address)) {
+    if (picture != null && ownSize(picture).pixels() >= LARGE && lasts(address)) {
       picture.kept = true;
       bytes = address.letters.length + (picture.svg ? 1L + SVG_PARSE_COST : 1L) * encoded.length;
     }
