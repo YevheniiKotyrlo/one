@@ -40,6 +40,7 @@ import {
   type NestedScrollHandler,
   type PeachHostKey,
   type ScrollReportHandler,
+  type SliderThumb,
   type VideoSnapshot,
 } from '../../web/coreContract'
 import {
@@ -150,6 +151,7 @@ type Results = {
   nodeFrame: PeachRect
   nodeVector: Uint8Array
   computedStyle: Uint8Array
+  sliderThumb: SliderThumb | null
   nodeContentSize: { width: number; height: number } | undefined
   nodeGeometry: number[] | null
   resizeBox: PeachResizeBox
@@ -552,6 +554,7 @@ function createCore(
     listPlan: (node, sequence) => call('listPlan', node, sequence),
     nodeVector: (node) => call('nodeVector', node),
     computedStyle: (node) => call('computedStyle', node),
+    sliderThumb: (node) => call('sliderThumb', node),
     querySelector: (node, query, selector, compile) =>
       call('querySelector', node, query, compile(selector, call('styleSchema'))),
     nodeContentSize: (node) => call('nodeContentSize', node) ?? undefined,

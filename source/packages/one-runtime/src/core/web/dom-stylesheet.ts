@@ -53,6 +53,7 @@ const treePseudos = new Map([
   ['placeholder', GeneratedPseudo.Placeholder],
   ['selection', GeneratedPseudo.Selection],
   ['first-letter', GeneratedPseudo.FirstLetter],
+  ['-webkit-slider-thumb', GeneratedPseudo.SliderThumb],
 ])
 type Layer = { children: Map<string | symbol, Layer> }
 type Rule = {

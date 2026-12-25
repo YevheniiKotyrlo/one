@@ -70,6 +70,11 @@ typedef struct peach_css_text_style {
   uint32_t has_selection_background;
 } peach_css_text_style;
 uint32_t peach_node_css_text_style(peach_core*, peach_node, peach_css_text_style*);
+// the thumb a page draws for its range input, with appearance: none on it and on ::-webkit-slider-thumb: its width,
+// height, horizontal and vertical corner radius, border width, and its color and border color as argb.
+// answers 0 where the thumb is the platform's
+#define PEACH_SLIDER_THUMB_VALUES 7
+uint32_t peach_node_slider_thumb(peach_core*, peach_node, double values[PEACH_SLIDER_THUMB_VALUES]);
 typedef struct peach_css_class_text_style {
   double font_size;
   double font_weight;
