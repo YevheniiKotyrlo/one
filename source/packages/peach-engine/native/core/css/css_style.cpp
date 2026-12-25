@@ -1048,6 +1048,13 @@ bool drawsOwnControl(const ComputedStyle* computed) {
   return appearance && appearance->value[0] == PEACH_ENUM_appearance_none;
 }
 
+bool sameControlTint(const ComputedStyle& before, const ComputedStyle& after) {
+  if (before.groups[size_t(StyleGroup::Paint)] == after.groups[size_t(StyleGroup::Paint)]) return true;
+  const auto* was = before.entry(StyleGroup::Paint, PEACH_FIELD_tintColor);
+  const auto* is = after.entry(StyleGroup::Paint, PEACH_FIELD_tintColor);
+  return was && is ? std::ranges::equal(was->value, is->value) : was == is;
+}
+
 void deriveDomElement(CssHost& host, CssStyle& style, int slot) {
   const auto* element = style.document.element(styleNode(host, slot));
   if (!element || !element->html) return;
@@ -1364,7 +1371,9 @@ bool peach_core_impl::cssStyleRestyle(CssHost& host) {
         return;
       }
     }
-    if (drawsOwnControl(before) != drawsOwnControl(&after)) deriveDomElement(host, *style, node.slot);
+    const bool ownControlChanged = drawsOwnControl(before) != drawsOwnControl(&after);
+    if (ownControlChanged) deriveDomElement(host, *style, node.slot);
+    if (before && (ownControlChanged || !sameControlTint(*before, after))) host.controlStyleChanged(node.slot);
     const int beforeDisplay = displayOf(before), afterDisplay = displayOf(&after);
     const bool displayChanged = beforeDisplay != afterDisplay;
     const bool hasViewTransition = after.viewTransitionName && afterDisplay != PEACH_ENUM_display_none &&

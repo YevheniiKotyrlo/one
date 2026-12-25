@@ -4107,6 +4107,9 @@ class ClosureCssHost final : public ClosureDomHost<CssHost> {
     peach_layout_mark_dirty(slot);
     markLayoutPaint(core_, slot);
   }
+  void controlStyleChanged(int slot) override {
+    event(core_, peach_event{PEACH_EVENT_CONTROL_STYLE, core_->active->surface, handle(slot), core_->active->time});
+  }
   void overflowClipChanged(int slot, const OverflowClipStyle& clip) override {
     peach_scene::setOverflowClipStyle(slot, clip);
     layoutChanged(slot);
