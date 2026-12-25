@@ -1,5 +1,50 @@
 import UIKit
 
+/// The thumb a page draws, in points.
+@objcMembers public final class OneNativeSliderThumb: NSObject {
+  let size, radius: CGSize
+  let borderWidth: CGFloat
+  let color, borderColor: UIColor?
+
+  public init(size: CGSize, radius: CGSize, borderWidth: CGFloat, color: UIColor?, borderColor: UIColor?) {
+    self.size = size
+    self.radius = radius
+    self.borderWidth = borderWidth
+    self.color = color
+    self.borderColor = borderColor
+  }
+
+  public override func isEqual(_ object: Any?) -> Bool {
+    guard let other = object as? OneNativeSliderThumb else { return false }
+    return size == other.size && radius == other.radius && borderWidth == other.borderWidth
+      && color == other.color && borderColor == other.borderColor
+  }
+
+  var image: UIImage {
+    // a thumb nobody sees is still held where it stands
+    guard size.width > 0, size.height > 0 else {
+      return UIGraphicsImageRenderer(size: CGSize(width: 31, height: 31)).image { _ in }
+    }
+    return UIGraphicsImageRenderer(size: size).image { context in
+      let outer = CGPath(
+        roundedRect: CGRect(origin: .zero, size: size), cornerWidth: radius.width, cornerHeight: radius.height,
+        transform: nil)
+      let drawing = context.cgContext
+      drawing.addPath(outer)
+      drawing.setFillColor((color ?? .clear).cgColor)
+      drawing.fillPath()
+      guard borderWidth > 0, let borderColor else { return }
+      // the half of a stroke of twice the width that lies inside the thumb
+      drawing.addPath(outer)
+      drawing.clip()
+      drawing.addPath(outer)
+      drawing.setLineWidth(borderWidth * 2)
+      drawing.setStrokeColor(borderColor.cgColor)
+      drawing.strokePath()
+    }
+  }
+}
+
 @objcMembers public final class OneNativeSystemSliderView: UIView, OneNativeDirectMeasure {
   // swiftui proposes 31 points even when the liquid glass control's intrinsic height is 34.
   private static let trackHeight: CGFloat = 31
@@ -9,6 +54,7 @@ import UIKit
   private var maximumValue = 100.0
   private var stepValue = 1.0
   private var showsTicks = false
+  private var thumb: OneNativeSliderThumb?
   private var span: Double { maximumValue - minimumValue }
   private var stepCount: Double { span / stepValue }
   private var lastStep: Double { stepCount.rounded(.down) }
@@ -27,7 +73,8 @@ import UIKit
 
   public func configure(
     _ value: Double, acknowledgedEvent: Int, revision: Int, minimum: Double, maximum: Double,
-    step: Double, ticks: Bool, label: String, hint: String, disabled: Bool, tint: UIColor?
+    step: Double, ticks: Bool, label: String, hint: String, disabled: Bool, tint: UIColor?,
+    hidesTrack: Bool, thumb: OneNativeSliderThumb?
   ) {
     if let next = controlled.applying(value, acknowledged: acknowledgedEvent, revision: revision) {
       controlled = next
@@ -40,7 +87,16 @@ import UIKit
       configureTrack()
     }
     control.isEnabled = !disabled
-    if control.minimumTrackTintColor != tint { control.minimumTrackTintColor = tint }
+    let filled = hidesTrack ? .clear : tint
+    if control.minimumTrackTintColor != filled { control.minimumTrackTintColor = filled }
+    let rest: UIColor? = hidesTrack ? .clear : nil
+    if control.maximumTrackTintColor != rest { control.maximumTrackTintColor = rest }
+    if self.thumb != thumb {
+      self.thumb = thumb
+      control.drawsPageThumb = thumb != nil
+      control.setThumbImage(thumb?.image, for: .normal)
+      control.setNeedsLayout()
+    }
     control.accessibilityLabel = label
     control.accessibilityHint = hint.isEmpty ? nil : hint
     updateValue()
@@ -48,6 +104,10 @@ import UIKit
 
   public func directSizeThatFits(_ size: CGSize) -> CGSize? {
     CGSize(width: size.width < .greatestFiniteMagnitude ? max(0, size.width) : 0, height: Self.trackHeight)
+  }
+
+  public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    super.point(inside: point, with: event) || control.pageThumbContains(convert(point, to: control))
   }
 
   public override func layoutSubviews() {
@@ -98,6 +158,26 @@ import UIKit
 
 private final class SystemSlider: UISlider {
   var adjustStep: ((Double) -> Void)?
+  var drawsPageThumb = false
+  override func thumbRect(forBounds bounds: CGRect, trackRect: CGRect, value: Float) -> CGRect {
+    let thumb = super.thumbRect(forBounds: bounds, trackRect: trackRect, value: value)
+    // css keeps the thumb's edges, not its center, inside the track
+    guard drawsPageThumb, maximumValue > minimumValue else { return thumb }
+    let position = CGFloat((value - minimumValue) / (maximumValue - minimumValue))
+    let travelled = effectiveUserInterfaceLayoutDirection == .rightToLeft ? 1 - position : position
+    return CGRect(
+      x: bounds.minX + (bounds.width - thumb.width) * travelled, y: thumb.minY, width: thumb.width, height: thumb.height)
+  }
+
+  // a page's thumb can be higher than its input, and uikit hands a view no touch outside its own box
+  func pageThumbContains(_ point: CGPoint) -> Bool {
+    drawsPageThumb
+      && thumbRect(forBounds: bounds, trackRect: trackRect(forBounds: bounds), value: value).contains(point)
+  }
+
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    super.point(inside: point, with: event) || pageThumbContains(point)
+  }
   override func accessibilityIncrement() { if isEnabled { adjustStep?(1) } }
   override func accessibilityDecrement() { if isEnabled { adjustStep?(-1) } }
 }

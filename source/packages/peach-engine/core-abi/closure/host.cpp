@@ -30,17 +30,63 @@ extern "C" double peach_host_invoke(const char* name, const double*, int) {
 #if !defined(__EMSCRIPTEN__) && !TARGET_OS_IPHONE && !defined(__ANDROID__)
 #include "../core/core.h"
 #include "../peach_core_mount.h"
+#include "../../native/core/style/cascade/rule_set.h"
 #include "../../native/core/style/style_entries.h"
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 static void check(bool value, std::source_location location = std::source_location::current()) {
   if (!value) { std::fprintf(stderr, "abi contract failed at line %u\n", location.line()); std::exit(1); }
 }
 
-// a restyle names each control whose tint or appearance it changed, and no other node
+using SheetWords = std::vector<uint32_t>;
+struct SheetDeclaration { std::string_view property; std::variant<std::string_view, double> value; };
+
+// the compiled sheet of `::-webkit-slider-thumb { ... }`, whose values are a word or a number of pixels
+static SheetWords sliderThumbSheet(std::initializer_list<SheetDeclaration> values) {
+  using namespace peach::css;
+  SheetWords atoms, tokens, declarations;
+  uint32_t atomCount = 0;
+  const auto atom = [&](std::string_view value) {
+    atoms.push_back(value.size());
+    const size_t at = atoms.size();
+    atoms.resize(at + (value.size() + 3) / 4);
+    std::memcpy(atoms.data() + at, value.data(), value.size());
+    return ++atomCount;
+  };
+  uint32_t count = 0;
+  for (const auto& [property, value] : values) {
+    if (const auto* word = std::get_if<std::string_view>(&value)) {
+      const auto ident = atom(*word);
+      tokens.insert(tokens.end(), {uint32_t(TokenKind::Ident), ident, 0, 0, ident});
+    } else {
+      const auto bits = std::bit_cast<uint64_t>(std::get<double>(value));
+      tokens.insert(tokens.end(), {uint32_t(TokenKind::Dimension), atom("px"), uint32_t(bits), uint32_t(bits >> 32), 0});
+    }
+    declarations.insert(declarations.end(), {0, atom(property), count++, 1});
+  }
+  SheetWords selector(16);
+  selector[1] = selector[6] = 1;
+  const SheetWords block{0, count}, order{0, 0, 0, 0, 0, 0, 0},
+      code{uint32_t(SelectorOp::PseudoElement), uint32_t(GeneratedPseudo::SliderThumb), 0, 0, 0};
+  const std::pair<uint32_t, const SheetWords&> sections[] = {{1, atoms}, {2, tokens}, {3, declarations},
+      {4, block}, {5, code}, {6, selector}, {9, order}};
+  SheetWords words{0x53534350, 1, 0, uint32_t(std::size(sections))};
+  uint32_t offset = (words.size() + std::size(sections) * 3) * 4;
+  for (const auto& [kind, content] : sections) {
+    words.insert(words.end(), {kind, offset, uint32_t(content.size() * 4)});
+    offset += content.size() * 4;
+  }
+  for (const auto& [kind, content] : sections) words.insert(words.end(), content.begin(), content.end());
+  return words;
+}
+
+// a restyle names each control whose tint, appearance or slider thumb it changed, and no other node
 static void controlStyles() {
   using Texts = std::initializer_list<std::pair<std::string_view, std::string_view>>;
   peach_core* core = nullptr;
@@ -73,19 +119,32 @@ static void controlStyles() {
     written(node);
     return node;
   };
-  const auto restyled = [&](peach_node node, Texts style) {
+  const auto named = [&](const auto& change) {
     check(peach_txn_begin(core, surface, &txn) == PEACH_OK);
-    word(16);
-    styled(style);
-    written(node);
+    change();
     check(peach_txn_commit(txn) == PEACH_OK);
-    std::vector<peach_node> named;
+    std::vector<peach_node> nodes;
     peach_event events[32];
     for (size_t count; (count = peach_core_drain_events(core, events, 32));)
       for (size_t index = 0; index < count; ++index)
-        if (events[index].type == PEACH_EVENT_CONTROL_STYLE) named.push_back(events[index].node);
-    std::ranges::sort(named);
-    return named;
+        if (events[index].type == PEACH_EVENT_CONTROL_STYLE) nodes.push_back(events[index].node);
+    std::ranges::sort(nodes);
+    return nodes;
+  };
+  const auto restyled = [&](peach_node node, Texts style) {
+    return named([&] {
+      word(16);
+      styled(style);
+      written(node);
+    });
+  };
+  const auto sheet = [&](peach_css_sheet_op op, std::initializer_list<SheetDeclaration> thumb = {}) {
+    return named([&] {
+      const auto words = sliderThumbSheet(thumb);
+      const bool removed = op == PEACH_CSS_SHEET_REMOVE;
+      check(peach_txn_css_sheet(txn, op, 1, 0, removed ? nullptr : reinterpret_cast<const uint8_t*>(words.data()),
+          removed ? 0 : words.size() * 4) == PEACH_OK);
+    });
   };
   check(peach_txn_begin(core, surface, &txn) == PEACH_OK);
   const auto form = element(PEACH_NODE_NONE, {}, {{"accent-color", "teal"}});
@@ -100,6 +159,31 @@ static void controlStyles() {
   check(restyled(form, {{"accent-color", "crimson"}}) == both);
   check(restyled(box, {{"appearance", "none"}}) == std::vector<peach_node>{box});
   check(restyled(form, {}) == both);
+
+  const std::vector<peach_node> slider{range};
+  std::array<double, PEACH_SLIDER_THUMB_VALUES> thumb;
+  // a range that keeps its own appearance keeps the platform's thumb
+  check(!peach_node_slider_thumb(core, range, thumb.data()));
+  check(sheet(PEACH_CSS_SHEET_ADD, {{"appearance", "none"}, {"width", 48.0}}).empty());
+  check(!peach_node_slider_thumb(core, range, thumb.data()));
+  check(sheet(PEACH_CSS_SHEET_REMOVE).empty());
+  check(restyled(range, {{"appearance", "none"}}) == slider);
+  check(!peach_node_slider_thumb(core, range, thumb.data()));
+  check(sheet(PEACH_CSS_SHEET_ADD, {{"appearance", "none"}, {"width", 48.0}, {"height", 24.0},
+      {"border-radius", 40.0}, {"background-color", "red"}}) == slider);
+  check(peach_node_slider_thumb(core, range, thumb.data()) && thumb == std::array{48.0, 24.0, 12.0, 12.0, 0.0, double(0xffff0000), 0.0});
+  check(sheet(PEACH_CSS_SHEET_REPLACE, {{"appearance", "none"}, {"border-style", "solid"}, {"border-width", 2.0},
+      {"border-color", "blue"}}) == slider);
+  check(peach_node_slider_thumb(core, range, thumb.data()) && thumb == std::array{0.0, 0.0, 0.0, 0.0, 2.0, 0.0, double(0xff0000ff)});
+  check(restyled(form, {{"color", "gold"}}).empty());
+  // without appearance: none on the thumb itself it stays the platform's
+  check(sheet(PEACH_CSS_SHEET_REPLACE, {{"width", 48.0}}) == slider);
+  check(!peach_node_slider_thumb(core, range, thumb.data()));
+  check(sheet(PEACH_CSS_SHEET_REPLACE, {{"appearance", "none"}, {"width", 48.0}}) == slider);
+  check(peach_node_slider_thumb(core, range, thumb.data()));
+  check(restyled(range, {}) == slider);
+  check(!peach_node_slider_thumb(core, range, thumb.data()));
+  check(sheet(PEACH_CSS_SHEET_REMOVE).empty());
   peach_core_destroy(core);
 }
 
