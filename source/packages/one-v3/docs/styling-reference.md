@@ -180,7 +180,7 @@ On the web, One writes CSS for Chrome and Edge 111, Firefox 114, Safari 16.4 and
 
 Pseudo-classes: `:active` `:any-link` `:checked` `:disabled` `:empty` `:enabled` `:first-child` `:first-of-type` `:focus` `:focus-visible` `:focus-within` `:has` `:hover` `:indeterminate` `:is` `:lang` `:last-child` `:last-of-type` `:link` `:modal` `:not` `:nth-child` `:nth-last-child` `:nth-last-of-type` `:nth-of-type` `:only-child` `:only-of-type` `:open` `:optional` `:placeholder-shown` `:popover-open` `:read-only` `:read-write` `:required` `:root` `:scope` `:where`
 
-Pseudo-elements: `::after` `::before` `::first-letter` `::marker` `::placeholder` `::selection`
+Pseudo-elements: `::after` `::before` `::first-letter` `::marker` `::placeholder` `::selection` `::-webkit-slider-thumb`
 
 Combinators: descendant (space), `>`, `+`, `~`, and nesting with `&`.
 

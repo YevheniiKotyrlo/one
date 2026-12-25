@@ -283,6 +283,7 @@ uint32_t cssAnimation(CssHost&, int slot, uint32_t id, peach_animation_command, 
 size_t cssAnimationTimes(CssHost&, int slot, double*, size_t);
 size_t cssComputedStyle(CssHost&, int slot, uint8_t*, size_t);
 uint32_t cssTextStyle(CssHost&, int slot, peach_css_text_style*);
+uint32_t cssSliderThumb(CssHost&, int slot, double values[PEACH_SLIDER_THUMB_VALUES]);
 uint32_t cssClassTextStyle(CssHost&, int slot, std::string_view tag, std::string_view classes,
                            peach_css_class_text_style*);
 uint32_t cssColor(CssHost&, int slot, const char*, size_t, double rgba[4]);
