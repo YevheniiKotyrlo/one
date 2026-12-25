@@ -4412,6 +4412,14 @@ extern "C" size_t peach_node_computed_style(peach_core* core, peach_node handle,
   return cssComputedStyle(host, slotOf(core, handle), bytes, size);
 }
 
+extern "C" uint32_t peach_node_slider_thumb(peach_core* core, peach_node handle,
+    double values[PEACH_SLIDER_THUMB_VALUES]) {
+  const SurfaceScope scope(core, handle);
+  if (!scope) return 0;
+  ClosureCssHost host(core);
+  return cssSliderThumb(host, slotOf(core, handle), values);
+}
+
 extern "C" uint32_t peach_node_css_text_style(peach_core* core, peach_node handle,
     peach_css_text_style* output) {
   const SurfaceScope scope(core, handle);
