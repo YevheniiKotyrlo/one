@@ -16,6 +16,9 @@ using SharedValue = std::shared_ptr<const ValueTokens>;
 using LookupVariable = std::function<SharedValue(std::string_view)>;
 struct VariableRegistration;
 using FindVariableRegistration = std::function<const VariableRegistration*(std::string_view)>;
+// a length in pixels on one element, whose font may read variables of its own through the lookup.
+// none for a length that depends on itself
+using ComputeLength = std::function<std::optional<double>(const ValueToken&, const LookupVariable&)>;
 
 struct ValueDependencies {
   uint32_t bits = 0;
@@ -40,14 +43,15 @@ bool validSubstitutionSyntax(ValueView value);
 bool validCustomValue(ValueView value);
 std::optional<ValueTokens> substituteValue(ValueView value, const LookupVariable& lookup,
                                            const ValueFunctions& functions, const QueryEnvironment& environment,
-                                           const FindVariableRegistration& registration, ValueDependencies& reads);
+                                           const FindVariableRegistration& registration, ValueDependencies& reads,
+                                           const ComputeLength& length = {});
 
 struct VariableRegistration {
   bool inherits = true;
   // as computed, like each value the property has
   SharedValue initial;
   // null for a value the syntax does not take, and unset where it takes any
-  std::function<SharedValue(SharedValue)> compute;
+  std::function<SharedValue(SharedValue, const ComputeLength&, const LookupVariable&)> compute;
   std::optional<RegistrationType> singleType;
 };
 
@@ -69,7 +73,7 @@ class Variables {
   friend std::shared_ptr<const Variables> computeVariables(
       const std::shared_ptr<const Variables>&, const VariableDeclarations&,
       const FindVariableRegistration&, const ValueFunctions&, const QueryEnvironment&, ValueDependencies&,
-      std::vector<std::string>*);
+      std::vector<std::string>*, const ComputeLength&);
 
   struct Inherited {
     std::shared_ptr<const Inherited> parent;
@@ -85,7 +89,7 @@ std::shared_ptr<const Variables> computeVariables(
     const std::shared_ptr<const Variables>& parent, const VariableDeclarations& authored,
     const FindVariableRegistration& find, const ValueFunctions& functions,
     const QueryEnvironment& environment, ValueDependencies& reads,
-    std::vector<std::string>* overrides = nullptr);
+    std::vector<std::string>* overrides = nullptr, const ComputeLength& length = {});
 
 }  // namespace peach::css
 

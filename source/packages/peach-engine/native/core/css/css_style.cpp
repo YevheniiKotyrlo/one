@@ -635,6 +635,23 @@ int firstLetterSource(CssHost& host, const StyleDocument& document, int root) {
   return -1;
 }
 
+// what measures the lengths that are of a font
+StyleInputs fontInputs(CssHost& host) {
+  StyleInputs inputs;
+  inputs.zeroAdvance = [&host](std::string_view family, double size, double weight, bool italic)
+      -> std::optional<double> {
+    const auto advance = host.fontMetric(family, size, weight, italic, CssFontMetric::ZeroAdvance);
+    return advance && *advance > 0 ? advance : std::nullopt;
+  };
+  inputs.xHeight = [&host](std::string_view family, double size, double weight, bool italic) {
+    return host.fontMetric(family, size, weight, italic, CssFontMetric::XHeight);
+  };
+  inputs.normalLineHeight = [&host](std::string_view family, double size, double weight, bool italic) {
+    return host.fontMetric(family, size, weight, italic, CssFontMetric::LineHeight);
+  };
+  return inputs;
+}
+
 bool syncFirstLetters(CssHost& host, CssStyle& style, StyleInputs inputs) {
   constexpr auto pseudo = GeneratedPseudo::FirstLetter;
   const bool active = style.document.hasGeneratedRules(pseudo);
@@ -1144,8 +1161,7 @@ CssSelectionPaint peach_core_impl::cssStyleSelection(CssHost& host, int slot) {
     return std::array{float(entry.value[0]), float(entry.value[1]),
                       float(entry.value[2]), float(entry.value[3])};
   };
-  StyleInputs inputs;
-  inputs.dark = host.device().dark != 0;
+  const StyleInputs inputs = fontInputs(host);
   for (const Node origin : ancestors) {
     const auto highlight = style->queries.computePseudo(origin, GeneratedPseudo::Selection,
         StyleHints{.tag = "#selection"}, style->values, inputs);
@@ -1242,22 +1258,11 @@ bool peach_core_impl::cssStyleRestyle(CssHost& host) {
     StyleInputs inputs;
     bool explicitDocument, layout = false, transform = false, countersChanged = false;
     std::vector<Node> markers;
-  } applied{host, root, host.now(), {}, bool(html), generated || fontsChanged};
+  } applied{host, root, host.now(), fontInputs(host), bool(html), generated || fontsChanged};
   StyleRestyleContext context;
   context.root = html ? html : root;
   context.data = &applied;
   auto& inputs = applied.inputs;
-  inputs.zeroAdvance = [&host](std::string_view family, double size, double weight, bool italic)
-      -> std::optional<double> {
-    const auto advance = host.fontMetric(family, size, weight, italic, CssFontMetric::ZeroAdvance);
-    return advance && *advance > 0 ? advance : std::nullopt;
-  };
-  inputs.xHeight = [&host](std::string_view family, double size, double weight, bool italic) {
-    return host.fontMetric(family, size, weight, italic, CssFontMetric::XHeight);
-  };
-  inputs.normalLineHeight = [&host](std::string_view family, double size, double weight, bool italic) {
-    return host.fontMetric(family, size, weight, italic, CssFontMetric::LineHeight);
-  };
   context.inputs = &inputs;
   context.hints = [](void* data, const Element& element, StyleHints& hints) {
     auto& host = static_cast<ApplyContext*>(data)->host;
@@ -2234,7 +2239,7 @@ uint32_t peach_core_impl::cssTextStyle(CssHost& host, int slot,
   output->has_placeholder = 0;
   if (host.kind(slot) == PEACH_NODE_LEAF && !css.document.placeholder(node).empty()) {
     PlatformColorScope palette(host.state.platformColor, host.state.colorTraits);
-    if (const auto color = css.queries.placeholderColor(node, css.values)) {
+    if (const auto color = css.queries.placeholderColor(node, css.values, fontInputs(host))) {
       std::copy(color->begin(), color->end(), output->placeholder);
       output->has_placeholder = 1;
     }
@@ -2269,7 +2274,7 @@ uint32_t peach_core_impl::cssClassTextStyle(CssHost& host, int slot, std::string
   }
   if (!parent) return 0;
   PlatformColorScope palette(host.state.platformColor, host.state.colorTraits);
-  const auto computed = style.queries.resolveVirtualChildStyle(parent, tag, classes, style.values);
+  const auto computed = style.queries.resolveVirtualChildStyle(parent, tag, classes, style.values, fontInputs(host));
   if (!computed) return 0;
   if (const auto* size = computed->entry(StyleGroup::Inherited, PEACH_FIELD_fontSize)) {
     output->font_size = size->value[0];
@@ -2323,7 +2328,7 @@ uint32_t peach_core_impl::cssColor(CssHost& host, int slot,
     const auto value = tokenizeValue({source, size});
     if (!value) return 0;
     PlatformColorScope palette(host.state.platformColor, host.state.colorTraits);
-    const auto color = style.queries.resolveChildColor(node, *value);
+    const auto color = style.queries.resolveChildColor(node, *value, fontInputs(host));
     if (!color) return 0;
     std::copy(color->begin(), color->end(), rgba);
     return 1;

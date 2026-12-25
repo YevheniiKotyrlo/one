@@ -11,14 +11,23 @@ namespace peach::css {
 
 using QueryElement = uint64_t;
 constexpr uint32_t queryElementSlot(QueryElement element) { return uint32_t(element) - 1; }
+struct QueryReads;
+struct StyleInputs;
+
+// what measures the lengths a style() asks for, and keeps what they rest on
+struct QueryMeasure {
+  const StyleInputs& inputs;
+  bool viewportVertical;
+  QueryReads& reads;
+};
 
 struct QueryTree {
   const void* data;
   QueryElement (*parent)(const void*, QueryElement);
   bool (*hasLocalProperty)(const void*, QueryElement, uint32_t);
   bool (*propertyInherits)(const void*, uint32_t);
-  std::optional<std::string_view> (*property)(const void*, QueryElement, uint32_t);
-  std::string_view (*atomText)(const void*, uint32_t);
+  bool (*propertyIs)(const void*, QueryElement, uint32_t name, uint32_t value, const QueryMeasure*);
+  bool (*asksForLength)(const void*, uint32_t value);
   bool (*propertySet)(const void*, QueryElement, uint32_t);
 };
 
@@ -70,7 +79,7 @@ class ReactiveQueries {
   uint32_t addRules(std::vector<RuleQuery>);
   void removeRules(uint32_t first, uint32_t count);
   bool matchesMedia(uint32_t query) const;
-  bool matchesContainer(uint32_t query, QueryElement, QueryReads&) const;
+  bool matchesContainer(uint32_t query, QueryElement, const QueryMeasure&) const;
   double containerSize(QueryElement, QueryAxis, bool viewportVertical, QueryReads&) const;
 
   const QueryEnvironment& environment() const { return environment_; }
@@ -81,6 +90,8 @@ class ReactiveQueries {
   void sizeReaders(std::vector<QueryElement>&) const;
   bool setContentBoxes(std::span<const QueryContentBox>);
   void customPropertiesChanged(QueryElement, std::span<const uint32_t> names);
+  void fontChanged(QueryElement);
+  void fontMetricsChanged();
   void propertyRegistrationsChanged(std::span<const uint32_t> names);
   void setReads(QueryElement, QueryReads);
   void retire(QueryElement);
@@ -94,6 +105,8 @@ class ReactiveQueries {
     std::vector<uint32_t> styleNames;
     bool matches = false;
     bool active = false;
+    // a style() that asks for a length is measured each time, since its answer follows more than the property
+    bool measured = false;
   };
   struct Container {
     std::vector<uint32_t> names;
@@ -123,7 +136,7 @@ class ReactiveQueries {
   Reader* findReader(QueryElement);
   Reader& ensureReader(QueryElement);
   QueryElement findContainer(QueryElement, uint32_t name, uint8_t axes) const;
-  bool testContainer(QueryElement, const Condition&) const;
+  bool testContainer(QueryElement, const Condition&, const QueryMeasure* = nullptr) const;
   bool seesProperty(QueryElement source, QueryElement scope, uint32_t name, bool inherits);
   void updateSelection(QueryElement, std::span<const uint32_t> names);
   void updateContainerInputs(QueryElement, QueryInputs);
