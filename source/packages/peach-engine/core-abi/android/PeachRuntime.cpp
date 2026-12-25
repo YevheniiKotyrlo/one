@@ -202,6 +202,9 @@ constexpr std::array safeAreaEventFields{
     "insetTop", "insetRight", "insetBottom", "insetLeft",
     "frameX", "frameY", "frameWidth", "frameHeight"};
 
+// the pictures of about a screen of rows, for a list that turns back
+constexpr size_t kUnshownPictures = 16 << 20;
+
 struct SafeArea {
   std::array<double, safeAreaFields.size()> metrics{};
   std::array<peach_value, safeAreaFields.size()> values{};
@@ -1178,15 +1181,17 @@ struct Runtime {
     services.load_resource = [](void* user, peach_resource resource, const char* url, size_t length) {
       auto& runtime = *static_cast<Runtime*>(user);
       if (!runtime.activity) return;
-      const auto description = runtime.env->NewStringUTF(std::string(url, length).c_str());
-      runtime.env->CallVoidMethod(runtime.activity, runtime.loadImage, resource, description);
-      runtime.env->DeleteLocalRef(description);
+      const auto address = runtime.env->NewByteArray(static_cast<jsize>(length));
+      runtime.env->SetByteArrayRegion(address, 0, static_cast<jsize>(length), reinterpret_cast<const jbyte*>(url));
+      runtime.env->CallVoidMethod(runtime.activity, runtime.loadImage, resource, address);
+      runtime.env->DeleteLocalRef(address);
     };
     if (peach_core_create(&services, &core) != PEACH_OK) return false;
     peach_core_resource_canceller(core, [](void* user, peach_resource resource) {
       auto& runtime = *static_cast<Runtime*>(user);
       if (runtime.activity) runtime.env->CallVoidMethod(runtime.activity, runtime.cancelImage, resource);
     }, this);
+    peach_core_resource_keep(core, kUnshownPictures);
     peach_paint_set_constrained_memory(1);
     peach_core_impl::painterUseAndroidFonts(core);
     peach_css_set_reduced_motion(core, reducedMotion);
@@ -2885,7 +2890,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_attach(
     runtime.pagerPageOffset = env->GetMethodID(type, "pagerPageOffset", "(J)[D");
     runtime.measureWindow = env->GetMethodID(type, "measureWindow", "(J)[D");
     runtime.scheduleMeasurements = env->GetMethodID(type, "scheduleMeasurements", "()V");
-    runtime.loadImage = env->GetMethodID(type, "loadImage", "(ILjava/lang/String;)V");
+    runtime.loadImage = env->GetMethodID(type, "loadImage", "(I[B)V");
     runtime.cancelImage = env->GetMethodID(type, "cancelImage", "(I)V");
     runtime.requestImage = env->GetMethodID(type, "requestImage", "(ILjava/lang/String;Ljava/lang/String;Z)V");
 #ifdef PEACH_ANDROID_DRAWING
@@ -3088,7 +3093,11 @@ extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_trimMemory(
   const bool hide = full == JNI_TRUE;
   if (runtime.core && runtime.surface) {
     peach_core_gpu::trim(runtime.core, runtime.surface, hide);
-    if (hide) peach_core_impl::painterPurgeTextCaches(runtime.core);
+    if (hide) {
+      peach_core_impl::painterPurgeTextCaches(runtime.core);
+      peach_core_resource_keep(runtime.core, 0);
+      peach_core_resource_keep(runtime.core, kUnshownPictures);
+    }
   }
   if (runtime.context) {
     if (hide) bun_embed_collect_full();
@@ -4103,13 +4112,14 @@ extern "C" JNIEXPORT jboolean JNICALL Java_dev_peach_core_PeachActivity_register
 
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_peach_core_PeachActivity_imageReady(
     JNIEnv* env, jobject activity, jint image, jint width, jint height, jbyteArray encoded, jlong svg,
-    jobject picture) {
+    jobject picture, jlong held) {
   const std::unique_ptr<std::shared_ptr<peach_paint::SvgImage>> parsed(
       reinterpret_cast<std::shared_ptr<peach_paint::SvgImage>*>(svg));
   if (!env->IsSameObject(runtime.activity, activity)) return JNI_FALSE;
   const auto resource = static_cast<peach_resource>(image);
   if (auto* loading = peach_core_impl::resourceOf(runtime.core, resource);
       loading && loading->state == peach_core_impl::Resource::loading) {
+    loading->bytes = static_cast<size_t>(held);
     if (parsed) loading->svg = *parsed;
     if (picture) loading->hostImage.reset(env->NewGlobalRef(picture),
         [](jobject reference) { runtime.env->DeleteGlobalRef(reference); });

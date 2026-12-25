@@ -488,13 +488,13 @@ final class PeachTabs extends FrameLayout {
       if (resource == 0) resource = getResources().getIdentifier(name, "drawable", "android");
       if (resource != 0) icons.put(screen.id, getContext().getDrawable(resource));
     } else if (!uri.isEmpty()) {
-      images.load(uri, load -> {
+      images.load(new PeachImageLoader.Address(uri), load -> {
         PeachImageLoader.Picture picture = load == null ? null : load.dropParse();
         if (picture != null) images.new ShownPicture(bitmap -> {
           if (!key.equals(appliedIcons.get(screen.id))) return;
           icons.put(screen.id, new BitmapDrawable(getResources(), bitmap));
           updateItems();
-        }).show(images.ownSize(picture));
+        }).show(picture, images.ownSize(picture));
       });
     }
   }

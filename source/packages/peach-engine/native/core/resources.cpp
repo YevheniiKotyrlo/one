@@ -93,6 +93,9 @@ struct Store {
   std::set<int> readyAppearances;
   peach_resource_cancel_fn cancel = nullptr;
   void* cancelUser = nullptr;
+  // the loaded pictures nothing shows, the one let go of last at the end
+  std::vector<peach_resource> unshown;
+  size_t unshownBytes = 0, unshownLimit = 0;
 };
 
 namespace {
@@ -102,13 +105,39 @@ ImageNode& nodeOf(Store& store, int slot) {
   return store.nodes.write(static_cast<size_t>(slot));
 }
 
-void dropUnused(Store& store, Host& host, Resource* resource) {
-  if (resource->refs || resource->users) return;
+void drop(Store& store, Host& host, Resource* resource) {
   if (resource->state == Resource::loading && store.cancel)
     store.cancel(store.cancelUser, resource->id);
   host.onDropped(resource->id);
   store.byUrl.erase(resource->url);
   store.byId.erase(resource->id);
+}
+
+void trimUnshown(Store& store, Host& host) {
+  size_t dropped = 0;
+  while (store.unshownBytes > store.unshownLimit) {
+    auto* resource = find(store, store.unshown[dropped++]);
+    store.unshownBytes -= resource->bytes;
+    drop(store, host, resource);
+  }
+  store.unshown.erase(store.unshown.begin(), store.unshown.begin() + dropped);
+}
+
+void dropUnused(Store& store, Host& host, Resource* resource) {
+  if (resource->refs || resource->users) return;
+  if (resource->state != Resource::loaded || !resource->bytes || resource->bytes > store.unshownLimit) {
+    drop(store, host, resource);
+    return;
+  }
+  store.unshown.push_back(resource->id);
+  store.unshownBytes += resource->bytes;
+  trimUnshown(store, host);
+}
+
+// before a client or an element takes the resource
+void takeUp(Store& store, const Resource& resource) {
+  if (resource.refs || resource.users) return;
+  if (std::erase(store.unshown, resource.id)) store.unshownBytes -= resource.bytes;
 }
 
 void letGo(Store& store, Host& host, peach_resource id) {
@@ -202,6 +231,7 @@ peach_status createResource(Store& store, Host& host, const char* url, size_t le
   if (!url || !len || !out || !validUtf8String(url, len)) return PEACH_E_INVALID;
   const std::string_view source(url, len);
   if (const auto found = store.byUrl.find(source); found != store.byUrl.end()) {
+    takeUp(store, *found->second);
     ++found->second->refs;
     *out = found->second->id;
     return PEACH_OK;
@@ -237,6 +267,11 @@ peach_status readResource(Store& store, peach_resource id, peach_resource_info* 
 void setCanceller(Store& store, peach_resource_cancel_fn cancel, void* user) {
   store.cancel = cancel;
   store.cancelUser = user;
+}
+
+void keepUnshown(Store& store, Host& host, size_t bytes) {
+  store.unshownLimit = bytes;
+  trimUnshown(store, host);
 }
 
 peach_status decoded(Store& store, Host& host, peach_resource id, uint32_t width, uint32_t height,
@@ -293,7 +328,10 @@ void show(Store& store, Host& host, int slot, peach_resource image, bool startNo
   store.readyAppearances.erase(slot);
   letGo(store, host, std::exchange(node.next, 0));
   auto* next = find(store, image);
-  if (next && node.image != image) next->users++;
+  if (next && node.image != image) {
+    takeUp(store, *next);
+    next->users++;
+  }
   // an <img> shows its picture until the next one is at hand
   // https://html.spec.whatwg.org/multipage/images.html#updating-the-image-data
   const auto* current = find(store, node.image);

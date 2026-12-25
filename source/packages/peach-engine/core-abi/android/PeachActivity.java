@@ -1067,14 +1067,14 @@ public class PeachActivity extends PeachActivityBase {
     }
   }
 
-  private void loadImage(int resource, String url) {
-    Runnable end = imageLoader.load(url, load -> {
+  private void loadImage(int resource, byte[] address) {
+    Runnable end = imageLoader.load(new PeachImageLoader.Address(address), load -> {
       imageLoads.remove(resource);
       PeachImageLoader.Picture picture = load == null ? null : load.picture;
       int width = picture == null ? 0 : picture.width;
       int height = picture == null ? 0 : picture.height;
       if (imageReady(resource, width, height, load == null ? null : load.encoded, load == null ? 0 : load.svg,
-          picture)) requestFrame();
+          picture, load == null ? 0 : load.bytes)) requestFrame();
     });
     if (end != null) imageLoads.put(resource, end);
   }
@@ -2268,9 +2268,11 @@ public class PeachActivity extends PeachActivityBase {
 
   private void configureToolbar(long node, byte[] props) { mount.configureToolbar(node, props); }
 
+  static File builtInAssets(Context context) { return new File(context.getCacheDir(), "PeachAssets"); }
+
   private String embeddedAssetURL(String name, String data) {
     if (!name.matches("(audio-[a-f0-9]{32}|[a-f0-9]{32}@[0-9.]+x\\.[a-z0-9]+)")) return null;
-    File directory = new File(getCacheDir(), "PeachAssets");
+    File directory = builtInAssets(this);
     if (!directory.isDirectory() && !directory.mkdirs()) return null;
     // the One Android font loader reads URL.getPath() without percent decoding.
     File file = new File(directory, name.replace('@', '-'));
@@ -2518,6 +2520,6 @@ public class PeachActivity extends PeachActivityBase {
   native boolean registerInlineFont(String family, byte[] bytes);
   // the core keeps the picture for as long as an element shows the resource
   private native boolean imageReady(int resource, int width, int height, byte[] encoded, long svg,
-                                    PeachImageLoader.Picture picture);
+                                    PeachImageLoader.Picture picture, long bytes);
   private native PeachImageLoader.Picture picture(int resource);
 }

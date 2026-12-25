@@ -25,6 +25,10 @@ peach_status peach_core_resource_decoded(peach_core* core, peach_resource resour
 typedef void (*peach_resource_cancel_fn)(void* user, peach_resource resource);
 void peach_core_resource_canceller(peach_core* core, peach_resource_cancel_fn cancel, void* user);
 
+// how many bytes of loaded pictures stay at hand once nothing shows them, none
+// unless a host asks. the ones let go of first leave first.
+void peach_core_resource_keep(peach_core* core, size_t bytes);
+
 // a committed image node's draw: its resource and url, the image's pixel
 // size, where the image lands relative to the node's box (the tile at the box
 // origin when it repeats), and its SrcIn tint (tint[3] < 0 for none)

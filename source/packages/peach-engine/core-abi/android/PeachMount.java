@@ -225,7 +225,7 @@ public final class PeachMount {
     private void decode() {
       if (picture == null) return;
       if (!picture.animated) {
-        shown.show(repeat || pixelated ? loader.ownSize(picture)
+        shown.show(picture, repeat || pixelated ? loader.ownSize(picture)
             : loader.size(picture, place.width(), place.height(), zoom));
       } else if (playing == null) {
         playing = loader.play(picture, frames -> {

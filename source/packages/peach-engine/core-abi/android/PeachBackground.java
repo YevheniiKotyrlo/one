@@ -206,7 +206,8 @@ final class PeachBackground extends LayerDrawable {
 
     @Override void tileChanged() {
       if (tileWidth > 0 && tileHeight > 0)
-        shown.show(nearest ? loader.ownSize(picture) : loader.size(picture, tileWidth, tileHeight, zoom));
+        shown.show(picture, nearest ? loader.ownSize(picture)
+            : loader.size(picture, tileWidth, tileHeight, zoom));
     }
 
     @Override void drawTile(Canvas canvas, float x, float y) {

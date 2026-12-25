@@ -26,6 +26,8 @@ struct Resource {
   State state = idle;
   double width = 0, height = 0;
   double scale = 0;
+  // the memory it takes, set by its host as it loads. one without it is never kept unshown
+  size_t bytes = 0;
   bool animated = false;
   std::shared_ptr<peach_paint::SvgImage> svg;
   std::shared_ptr<const void> hostImage;
@@ -82,6 +84,7 @@ peach_status createResource(Store& store, Host& host, const char* url, size_t le
 void releaseResource(Store& store, Host& host, peach_resource id);
 peach_status readResource(Store& store, peach_resource id, peach_resource_info* out);
 void setCanceller(Store& store, peach_resource_cancel_fn cancel, void* user);
+void keepUnshown(Store& store, Host& host, size_t bytes);
 
 peach_status decoded(Store& store, Host& host, peach_resource id, uint32_t width, uint32_t height,
                      const uint8_t* rgba, size_t len);

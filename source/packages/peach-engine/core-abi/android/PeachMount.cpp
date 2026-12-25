@@ -547,13 +547,14 @@ bool drawInto(JNIEnv* env, jobject bitmap, Draw&& draw) {
   return wrapped;
 }
 
-std::shared_ptr<peach_paint::SvgImage> parseSvg(JNIEnv* env, jbyteArray encoded, jstring url) {
+// the address names the mask an svg is loaded for, so one loaded to be drawn goes without
+std::shared_ptr<peach_paint::SvgImage> parseSvg(JNIEnv* env, jbyteArray encoded, jbyteArray address) {
   const auto bytes = env->GetByteArrayElements(encoded, nullptr);
   if (!bytes) return {};
-  const char* source = env->GetStringUTFChars(url, nullptr);
-  auto svg = source ? peach_core_impl::decodeSvg(reinterpret_cast<const uint8_t*>(bytes),
-      env->GetArrayLength(encoded), source) : nullptr;
-  if (source) env->ReleaseStringUTFChars(url, source);
+  const auto letters = address ? env->GetByteArrayElements(address, nullptr) : nullptr;
+  auto svg = peach_core_impl::decodeSvg(reinterpret_cast<const uint8_t*>(bytes), env->GetArrayLength(encoded),
+      letters ? std::string_view(reinterpret_cast<const char*>(letters), env->GetArrayLength(address)) : "");
+  if (letters) env->ReleaseByteArrayElements(address, letters, JNI_ABORT);
   env->ReleaseByteArrayElements(encoded, bytes, JNI_ABORT);
   return svg;
 }
@@ -598,8 +599,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_peach_core_PeachVector_raster(
 
 // an svg parsed off the main thread, until imageReady gives it to its resource
 extern "C" JNIEXPORT jlong JNICALL Java_dev_peach_core_PeachVector_decodeSvg(
-    JNIEnv* env, jclass, jbyteArray encoded, jstring url) {
-  auto svg = parseSvg(env, encoded, url);
+    JNIEnv* env, jclass, jbyteArray encoded, jbyteArray address) {
+  auto svg = parseSvg(env, encoded, address);
   return svg ? reinterpret_cast<jlong>(new std::shared_ptr(std::move(svg))) : 0;
 }
 
@@ -616,8 +617,8 @@ extern "C" JNIEXPORT jintArray JNICALL Java_dev_peach_core_PeachVector_svgSize(J
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_peach_core_PeachVector_drawSvg(
-    JNIEnv* env, jclass, jbyteArray encoded, jstring url, jfloat width, jfloat height, jobject bitmap) {
-  const auto svg = parseSvg(env, encoded, url);
+    JNIEnv* env, jclass, jbyteArray encoded, jfloat width, jfloat height, jobject bitmap) {
+  const auto svg = parseSvg(env, encoded, nullptr);
   const auto picture = svg ? svg->picture(SkSize::Make(width, height)) : nullptr;
   return picture && drawInto(env, bitmap, [&](SkCanvas* canvas, float pixelWidth, float pixelHeight) {
     canvas->scale(pixelWidth / width, pixelHeight / height);

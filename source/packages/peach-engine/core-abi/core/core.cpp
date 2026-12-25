@@ -3819,6 +3819,11 @@ extern "C" void peach_core_resource_canceller(peach_core* core, peach_resource_c
     void* user) {
   if (core) peach::resources::setCanceller(*core->resources, cancel, user);
 }
+extern "C" void peach_core_resource_keep(peach_core* core, size_t bytes) {
+  if (!core) return;
+  CoreResourceHost host(core);
+  peach::resources::keepUnshown(*core->resources, host, bytes);
+}
 extern "C" peach_status peach_image_read(peach_core* core, peach_node handle,
     peach_image_draw* out) {
   const SurfaceScope scope(core, handle);
