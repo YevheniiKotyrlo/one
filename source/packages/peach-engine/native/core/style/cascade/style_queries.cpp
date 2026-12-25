@@ -1,4 +1,5 @@
 #include "style_queries.h"
+#include "value_properties.h"
 #include "value_registrations.h"
 #include "../peach_core_closure_fields.h"
 
@@ -59,6 +60,12 @@ bool sameValue(const SharedValue& a, const SharedValue& b) {
   return a == b || (a && b && *a == *b);
 }
 
+QueryInputs lengthInputs(uint32_t dependencies) {
+  return ((dependencies & ViewportWidth) ? QueryInput::width : 0) |
+    ((dependencies & ViewportHeight) ? QueryInput::height : 0) |
+    ((dependencies & RootFont) ? QueryInput::rootFont : 0);
+}
+
 }
 
 StyleQueries::StyleQueries(StyleDocument& document)
@@ -74,15 +81,18 @@ StyleQueries::StyleQueries(StyleDocument& document)
       [](const void* data, uint32_t name) {
         return static_cast<const StyleQueries*>(data)->registrations_.inherits(name);
       },
-      [](const void* data, QueryElement element, uint32_t name) -> std::optional<std::string_view> {
+      [](const void* data, QueryElement element, uint32_t name, uint32_t value, const QueryMeasure* measure) {
         const auto& css = *static_cast<const StyleQueries*>(data);
-        const auto actual = css.customValue(element, css.document_.atoms().text(name));
-        if (!actual) return std::nullopt;
-        css.propertyText_ = serializeValue(trimValue(*actual));
-        return css.propertyText_;
+        const auto property = css.document_.atoms().text(name);
+        const auto actual = css.customValue(element, property);
+        return actual && stylePropertyIs(actual, css.document_.atoms().text(value), css.registration(property),
+            measure ? css.lengthOn(asNode(element), *measure) : ComputeLength{});
       },
-      [](const void* data, uint32_t name) {
-        return static_cast<const StyleQueries*>(data)->document_.atoms().text(name);
+      [](const void* data, uint32_t value) {
+        const auto asked = tokenizeValue(static_cast<const StyleQueries*>(data)->document_.atoms().text(value));
+        return asked && std::ranges::any_of(*asked, [](const ValueToken& token) {
+          return token.kind == ValueTokenKind::Dimension && token.text != "px";
+        });
       },
       [](const void* data, QueryElement element, uint32_t name) {
         const auto& css = *static_cast<const StyleQueries*>(data);
@@ -212,14 +222,14 @@ std::shared_ptr<const ComputedStyle> StyleQueries::computePseudo(
   const QueryContext query{node, false, reads};
   configure(query, inputs);
   inputs.functions.parentVariable = [this, node](std::string_view name) { return customValue(node, name); };
-  const auto blocks = activeBlocks(node, plan, reads);
+  const auto blocks = activeBlocks(query, plan, inputs);
   if (blocks.empty()) return {};
   auto computed = resolver.computeMatched(blocks, document_.atoms(), hints, document_.element(node)->computed, inputs);
   if (cacheable && !reads.containers.empty()) *cacheable = false;
   return computed;
 }
 
-std::optional<Color> StyleQueries::placeholderColor(Node node, ValueResolver& resolver) {
+std::optional<Color> StyleQueries::placeholderColor(Node node, ValueResolver& resolver, const StyleInputs& inputs) {
   const auto elementKey = key(node);
   const bool dirty = document_.element(node)->dirty;
   const auto cached = placeholderColors_.find(elementKey);
@@ -228,7 +238,7 @@ std::optional<Color> StyleQueries::placeholderColor(Node node, ValueResolver& re
   bool cacheable;
   const auto computed = computePseudo(node, GeneratedPseudo::Placeholder,
       StyleHints{.tag = "#placeholder", .generated = true, .placeholder = true, .placeholderMultiline = true},
-      resolver, {}, &cacheable);
+      resolver, inputs, &cacheable);
   std::optional<Color> result;
   if (const auto* color = computed ? computed->entry(StyleGroup::Inherited, PEACH_FIELD_color) : nullptr)
     result = Color{color->value[0], color->value[1], color->value[2], color->value[3]};
@@ -238,29 +248,25 @@ std::optional<Color> StyleQueries::placeholderColor(Node node, ValueResolver& re
 }
 
 std::shared_ptr<const ComputedStyle> StyleQueries::resolveVirtualChildStyle(
-    Node parent, std::string_view tag, std::string_view classes, ValueResolver& resolver) {
+    Node parent, std::string_view tag, std::string_view classes, ValueResolver& resolver, StyleInputs inputs) {
   const auto* owner = document_.element(parent);
   if (!owner || !owner->computed) return {};
   MatchPlan plan;
   document_.matchVirtualChild(parent, tag, classes, plan.candidates);
   plan.hasContainers = std::ranges::any_of(plan.candidates, [](const auto& rule) { return rule.container != 0; });
   QueryReads reads;
-  StyleInputs inputs;
   const QueryContext query{parent, false, reads};
   configure(query, inputs);
   inputs.functions.parentVariable = [this, parent](std::string_view name) { return customValue(parent, name); };
-  const auto blocks = activeBlocks(parent, plan, reads);
+  const auto blocks = activeBlocks(query, plan, inputs);
   return resolver.computeMatched(blocks, document_.atoms(), StyleHints{.tag = tag}, owner->computed, inputs);
 }
 
 std::shared_ptr<const QueryValueReads> StyleQueries::valueReads(const ComputedStyle& current) {
   QueryValueReads reads;
   auto& atoms = document_.atoms();
-  reads.inputs = current.dependencies.queryInputs;
+  reads.inputs = current.dependencies.queryInputs | lengthInputs(current.dependencies.bits);
   const auto dependencies = current.dependencies.bits;
-  if (dependencies & ViewportWidth) reads.inputs |= QueryInput::width;
-  if (dependencies & ViewportHeight) reads.inputs |= QueryInput::height;
-  if (dependencies & RootFont) reads.inputs |= QueryInput::rootFont;
   if (dependencies & ColorScheme) reads.inputs |= QueryInput::scheme;
   if (dependencies & PlatformPalette) reads.inputs |= QueryInput::platformPalette;
   if (dependencies & EnvironmentValue) reads.inputs |= QueryInput::environment;
@@ -302,6 +308,7 @@ StyleQueries::Publication StyleQueries::preparePublication(const ComputedStyle* 
   auto& atoms = document_.atoms();
   Publication publication;
   if (previous != &current) {
+    publication.fontChanged = previous && previous->inheritedGroupPtr() != current.inheritedGroupPtr();
     if (previous) for (const auto& name : previous->variableOverrides)
       if (!defines(&current, name)) publication.changed.push_back(atoms.intern(name));
     for (const auto& name : current.variableOverrides) {
@@ -328,6 +335,7 @@ void StyleQueries::publish(Node node, RestyleSlot& state, const Publication& pub
     ++variableRevision_;
     queries_.customPropertiesChanged(element, publication.changed);
   }
+  if (publication.fontChanged) queries_.fontChanged(element);
   if (publication.containerChanged)
     queries_.setContainer(element, publication.containerNames, publication.axes, publication.font, vertical);
   const bool dynamic = reads.inputs || !reads.containers.empty();
@@ -594,15 +602,17 @@ std::shared_ptr<StyleQueries::MatchPlan> StyleQueries::planFor(Element& element,
   return plan;
 }
 
-std::span<const MatchedBlock> StyleQueries::activeBlocks(Node node, MatchPlan& plan, QueryReads& reads) {
+std::span<const MatchedBlock> StyleQueries::activeBlocks(const QueryContext& query, MatchPlan& plan,
+                                                         const StyleInputs& inputs) {
   if (!plan.hasContainers && plan.mediaRevision == mediaRevision_) return plan.active;
   auto& blocks = plan.hasContainers ? active_ : plan.active;
+  const QueryMeasure measure{inputs, query.viewportVertical, query.reads};
   blocks.clear();
   for (const auto& block : plan.candidates) {
     if (block.media || block.container) {
       const auto first = chunks_.at(block.chunk->identity).first;
       if (!queries_.matchesMedia(block.media ? first + block.media - 1 : 0)) continue;
-      if (block.container && !queries_.matchesContainer(first + block.container - 1, key(node), reads))
+      if (block.container && !queries_.matchesContainer(first + block.container - 1, key(query.node), measure))
         continue;
     }
     blocks.push_back(block);
@@ -683,6 +693,7 @@ size_t StyleQueries::restyle(ValueResolver& resolver, const StyleRestyleContext&
   setFastParentVariable();
   if (initialFontMetricsRevision_ != inputs.fontMetricsRevision) {
     initialFontMetricsRevision_ = inputs.fontMetricsRevision;
+    queries_.fontMetricsChanged();
     initialStyles_.clear();
     placeholderColors_.clear();
   }
@@ -822,7 +833,7 @@ size_t StyleQueries::restyle(ValueResolver& resolver, const StyleRestyleContext&
           }
         }
         if (!change) {
-          const auto blocks = activeBlocks(node, *state.plan, reads);
+          const auto blocks = activeBlocks(query, *state.plan, inputs);
           one.previous = element->computed;
           if (state.plan->hasStarting) {
             std::vector<MatchedBlock> normal;
@@ -925,7 +936,7 @@ bool StyleQueries::hasOverride(QueryElement element, std::string_view name) cons
 
 SharedValue StyleQueries::customValue(Node node, std::string_view name) const { return customValue(key(node), name); }
 
-std::optional<Color> StyleQueries::resolveChildColor(Node node, ValueView value) const {
+std::optional<Color> StyleQueries::resolveChildColor(Node node, ValueView value, const StyleInputs& inputs) const {
   const auto* parent = document_.element(node)->computed.get();
   if (!parent) return {};
   const auto& environment = queries_.environment();
@@ -935,7 +946,9 @@ std::optional<Color> StyleQueries::resolveChildColor(Node node, ValueView value)
     return property && !property->inherits ? property->initial : customValue(node, name);
   };
   ValueDependencies reads;
-  const auto tokens = substituteValue(value, lookup, {}, environment, find, reads);
+  QueryReads measured;
+  const auto tokens = substituteValue(value, lookup, {}, environment, find, reads,
+                                      lengthOn(node, {inputs, false, measured}));
   if (!tokens) return {};
   Color current{0, 0, 0, 1};
   if (const auto* color = parent->entry(StyleGroup::Inherited, PEACH_FIELD_color))
@@ -958,6 +971,29 @@ SharedValue StyleQueries::customValueInPass(Slot startSlot, std::string_view nam
     slot = variableScope(own->parent);
   }
   return property ? property->initial : nullptr;
+}
+
+// measures as the registered lengths an element sets are measured, once a first length asks
+ComputeLength StyleQueries::lengthOn(Node node, const QueryMeasure& measure) const {
+  struct Measured {
+    QueryContext query;
+    StyleInputs inputs;
+    LengthContext lengths;
+  };
+  return [this, node, measure, measured = std::shared_ptr<Measured>()](
+      const ValueToken& length, const LookupVariable&) mutable -> std::optional<double> {
+    if (!measured) {
+      const auto* element = document_.element(node);
+      if (!element || !element->computed) return {};
+      measured.reset(new Measured{{node, measure.viewportVertical, measure.reads}, measure.inputs, {}});
+      configure(measured->query, measured->inputs);
+      measured->lengths = lengthsOn(*element->computed, measured->inputs);
+    }
+    uint32_t dependencies = 0;
+    const auto pixels = pointValue(ValueView(&length, 1), measured->lengths, dependencies);
+    measure.reads.inputs |= lengthInputs(dependencies);
+    return pixels;
+  };
 }
 
 SharedValue StyleQueries::customValue(QueryElement element, std::string_view name) const {

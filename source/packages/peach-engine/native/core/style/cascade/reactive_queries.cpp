@@ -50,8 +50,12 @@ uint32_t ReactiveQueries::addRules(std::vector<RuleQuery> queries) {
       record.active = record.matches && matchesMedia(record.query.parent);
       if (record.query.parent) conditions_.at(record.query.parent).children.push_back(id);
     } else {
-      for (const auto& op : program.code)
-        if (op.feature == QueryFeature::Style) record.styleNames.push_back(op.atom);
+      for (const auto& op : program.code) {
+        if (op.feature != QueryFeature::Style) continue;
+        record.styleNames.push_back(op.atom);
+        record.measured |= op.comparison != QueryComparison::Boolean &&
+            tree_.asksForLength(tree_.data, static_cast<uint32_t>(op.value));
+      }
       std::sort(record.styleNames.begin(), record.styleNames.end());
       record.styleNames.erase(std::unique(record.styleNames.begin(), record.styleNames.end()),
                               record.styleNames.end());
@@ -115,20 +119,18 @@ QueryElement ReactiveQueries::findContainer(QueryElement element, uint32_t name,
   return 0;
 }
 
-bool ReactiveQueries::testContainer(QueryElement element, const Condition& condition) const {
+bool ReactiveQueries::testContainer(QueryElement element, const Condition& condition,
+                                    const QueryMeasure* measure) const {
   if (!element) return false;
   const auto found = containers_.find(element);
   const auto* container = found == containers_.end() ? nullptr : &found->second.value;
-  struct Scope { const QueryTree& tree; QueryElement element; } scope{tree_, element};
+  struct Scope { const QueryTree& tree; QueryElement element; const QueryMeasure* measure; };
+  const Scope scope{tree_, element, measure};
   const QueryStyle style{
     &scope,
-    [](const void* data, uint32_t name) {
+    [](const void* data, uint32_t name, uint32_t value) {
       const auto& scope = *static_cast<const Scope*>(data);
-      return scope.tree.property(scope.tree.data, scope.element, name);
-    },
-    [](const void* data, uint32_t name) {
-      const auto& scope = *static_cast<const Scope*>(data);
-      return scope.tree.atomText(scope.tree.data, name);
+      return scope.tree.propertyIs(scope.tree.data, scope.element, name, value, scope.measure);
     },
     [](const void* data, uint32_t name) {
       const auto& scope = *static_cast<const Scope*>(data);
@@ -138,16 +140,16 @@ bool ReactiveQueries::testContainer(QueryElement element, const Condition& condi
   return evaluateQuery(condition.query.program, environment_, container, style) == QueryResult::True;
 }
 
-bool ReactiveQueries::matchesContainer(uint32_t id, QueryElement element, QueryReads& reads) const {
+bool ReactiveQueries::matchesContainer(uint32_t id, QueryElement element, const QueryMeasure& measure) const {
   bool result = true;
   while (id) {
     const auto& condition = conditions_.at(id);
     const auto& query = condition.query;
     const auto container = findContainer(element, query.name, query.program.axes);
     const QueryContainerRead key{container, id, 0};
-    reads.containers.push_back(key);
-    const auto old = watches_.find(key);
-    result &= old != watches_.end() ? old->second.matches : testContainer(container, condition);
+    measure.reads.containers.push_back(key);
+    const auto old = condition.measured ? watches_.end() : watches_.find(key);
+    result &= old != watches_.end() ? old->second.matches : testContainer(container, condition, &measure);
     id = query.parent;
   }
   return result;
@@ -304,10 +306,24 @@ void ReactiveQueries::updateContainerInputs(QueryElement element, QueryInputs ch
 
 void ReactiveQueries::updateWatch(const QueryContainerRead& key) {
   auto& watch = watches_.at(key);
-  const bool result = testContainer(key.container, conditions_.at(key.query));
-  if (result == watch.matches) return;
-  watch.matches = result;
+  const auto& condition = conditions_.at(key.query);
+  if (!condition.measured) {
+    const bool result = testContainer(key.container, condition);
+    if (result == watch.matches) return;
+    watch.matches = result;
+  }
   mark(watch.readers);
+}
+
+void ReactiveQueries::fontChanged(QueryElement element) {
+  const auto found = containerWatches_.find(element);
+  if (found == containerWatches_.end()) return;
+  for (const auto& read : found->second)
+    if (!read.axis && conditions_.at(read.query).measured) mark(watches_.at(read).readers);
+}
+
+void ReactiveQueries::fontMetricsChanged() {
+  for (const auto& [element, _] : containerWatches_) fontChanged(element);
 }
 
 bool ReactiveQueries::seesProperty(QueryElement source, QueryElement scope, uint32_t name,
@@ -464,7 +480,7 @@ void ReactiveQueries::setReads(QueryElement element, QueryReads reads) {
     containerWatches_[read.container].insert(read);
     if (read.axis) continue;
     const auto& condition = conditions_.at(read.query);
-    watch.matches = testContainer(read.container, condition);
+    if (!condition.measured) watch.matches = testContainer(read.container, condition);
     if (condition.query.program.inputs & QueryInput::rootFont) rootFontWatches_.insert(read);
     for (const auto name : condition.styleNames) styleWatches_[name].insert(read);
   }

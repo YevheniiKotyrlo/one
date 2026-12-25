@@ -74,13 +74,7 @@ Result readFeature(const QueryInstruction& instruction, QueryDomain domain,
     case Feature::Style: {
       if (comparison == QueryComparison::Boolean)
         return style.propertySet ? truth(style.propertySet(style.data, atom)) : Result::Unknown;
-      if (!style.property || !style.atomText) return Result::Unknown;
-      const auto actual = style.property(style.data, atom);
-      if (!actual) return Result::False;
-      const auto start = actual->find_first_not_of(" \t\n\r\f");
-      const auto end = actual->find_last_not_of(" \t\n\r\f");
-      const auto trimmed = start == actual->npos ? std::string_view{} : actual->substr(start, end - start + 1);
-      return truth(trimmed == style.atomText(style.data, static_cast<uint32_t>(value)));
+      return style.propertyIs ? truth(style.propertyIs(style.data, atom, static_cast<uint32_t>(value))) : Result::Unknown;
     }
     case Feature::Resolution: return compare(environment.resolution, comparison, value);
     case Feature::ColorScheme:
