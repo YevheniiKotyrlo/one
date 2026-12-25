@@ -352,4 +352,11 @@ inline SkPath resolve(int slot, float width, float height, const double* borderR
     return shape.resolved;
 }
 
+// nothing of the box shows, as with the inset(50%) that hides a label from sight alone
+inline bool hides(int slot, float width, float height, const double* borderRadii) {
+    const auto& shape = shapes.at(slot);
+    return (shape.legacy && legacyRect(shape, width, height).isEmpty()) ||
+        (shape.type != 'n' && resolve(slot, width, height, borderRadii).getBounds().isEmpty());
+}
+
 }  // namespace peach_paint::css_clip

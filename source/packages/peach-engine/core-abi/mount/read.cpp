@@ -15,6 +15,8 @@
 #include "../../native/layout/layout.h"
 #include "../../native/core/style/style_store.h"
 #include "../../native/core/style/visual_style.h"
+#include "../../native/paint/css_clip.h"
+#include "../../native/paint/paint_facts.h"
 #include "../../native/paint/walk_order.h"
 #include <algorithm>
 #include <cmath>
@@ -81,12 +83,22 @@ void visitNode(peach_core* core, int slot, int parent, peach_mount_visit visit,
     node.scroll_anchor_threshold = anchor == core->active->scrollAnchors.end()
         ? -1 : anchor->second.autoscrollToTopThreshold;
   }
-  if (peach_style_store::visualVisibility(slot) == PEACH_ENUM_visibility_visible &&
-      (((i[kPaintBits] & kPaintGradient) && peach_style_store::gradientLayerCount(slot)) ||
-       (i[kPaintBits] & kPaintBorder) || !shadowStyleBoxes(core->shadowStyles, core, slot).empty() ||
-       peach_paint::cssFilterBlur(slot) > 0))
-    node.background_revision = 1 + 2 * static_cast<uint64_t>(core->cold[slot].localPaintRevision)
-        + core->active->device.dark;
+  const auto& facts = peach_paint::nodeFacts(slot);
+  if (facts.cssClip && peach_paint::css_clip::hides(slot, d[kWidth], d[kHeight], d + kRadii)) {
+    node.background_revision = PEACH_MOUNT_EFFECTS | PEACH_MOUNT_CLIPPED_AWAY;
+  } else {
+    const bool visible = peach_style_store::visualVisibility(slot) == PEACH_ENUM_visibility_visible;
+    uint64_t drawn = 0;
+    if (visible && (((i[kPaintBits] & kPaintGradient) && (peach_style_store::gradientLayerCount(slot) ||
+            peach_style_store::backgroundClip(slot) != peach_style_store::BackgroundBox::Border)) ||
+        (i[kPaintBits] & kPaintBorder) || !shadowStyleBoxes(core->shadowStyles, core, slot).empty()))
+      drawn = PEACH_MOUNT_PAINTS;
+    // a clip and a mask cut the children too, which show in a box that does not
+    if (facts.cssClip || facts.gradientMask || (visible && peach_paint::cssFilterBlur(slot) > 0))
+      drawn |= PEACH_MOUNT_EFFECTS;
+    if (drawn) node.background_revision = drawn | (core->active->device.dark ? PEACH_MOUNT_DARK : 0) |
+        static_cast<uint64_t>(core->cold[slot].localPaintRevision) * (2 * PEACH_MOUNT_DARK);
+  }
   visit(user, &node);
   if (drawnScopes && layersDrawsContent(core, node.node)) return;
   const auto nextSibling = [core](int child) {

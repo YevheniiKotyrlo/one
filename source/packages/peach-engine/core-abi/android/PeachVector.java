@@ -7,7 +7,7 @@ import android.util.LruCache;
 import android.view.View;
 import java.util.Arrays;
 
-final class PeachVector extends View {
+final class PeachVector extends View implements PeachEffects.SelfDrawn {
   // a list repeats its icons, so every view that shows the same small picture shares it, as PeachVector.mm's do
   private static final int SHARED_EDGE = 128;
   private static final LruCache<Drawing, Bitmap> pictures = new LruCache<Drawing, Bitmap>(8 * 1024 * 1024) {
@@ -41,6 +41,7 @@ final class PeachVector extends View {
     }
   }
 
+  private PeachEffects effects;
   private Bitmap bitmap;
   private long revision = -1;
   private float density;
@@ -110,6 +111,16 @@ final class PeachVector extends View {
     Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
     bitmap.setDensity(Bitmap.DENSITY_NONE);
     return bitmap;
+  }
+
+  @Override public void setEffects(PeachEffects next) {
+    effects = next;
+    invalidate();
+  }
+
+  @Override public void draw(Canvas canvas) {
+    if (effects == null) super.draw(canvas);
+    else effects.draw(canvas, this, super::draw);
   }
 
   @Override protected void onDraw(Canvas canvas) {

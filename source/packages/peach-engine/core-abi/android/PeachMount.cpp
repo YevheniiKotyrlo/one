@@ -13,8 +13,12 @@
 #include "../text/text_record.h"
 #include "../../native/composite/layer_types.h"
 #include "../../native/core/resources.h"
+#include "../../native/core/style/gradient_style.h"
+#include "../../native/core/style/visual_style.h"
 #include "../../native/core/vector/picture.h"
 #include "../paint/svg_images.h"
+#include "../../native/paint/css_mask.h"
+#include "../../native/paint/paint_facts.h"
 #include "../../native/paint/walk_order.h"
 #include "../../native/scene_table.h"
 #include "include/core/SkCanvas.h"
@@ -484,23 +488,73 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_peach_core_PeachMount_publish(
   return partial ? kMountPartial : PEACH_OK;
 }
 
+namespace {
+jdoubleArray doubleArray(JNIEnv* env, const std::vector<double>& words) {
+  if (words.empty()) return nullptr;
+  const auto result = env->NewDoubleArray(words.size());
+  if (result) env->SetDoubleArrayRegion(result, 0, words.size(), words.data());
+  return result;
+}
+
+// draws into a bitmap of java's, which it clears first; false when android gives none of its pixels
+template <typename Draw>
+bool drawBitmap(JNIEnv* env, jobject bitmap, Draw&& draw) {
+  AndroidBitmapInfo bitmapInfo{};
+  void* pixels = nullptr;
+  if (AndroidBitmap_getInfo(env, bitmap, &bitmapInfo) != ANDROID_BITMAP_RESULT_SUCCESS ||
+      bitmapInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+      AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return false;
+  const auto info = SkImageInfo::Make(bitmapInfo.width, bitmapInfo.height, kRGBA_8888_SkColorType,
+      kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+  auto surface = SkSurfaces::WrapPixels(info, pixels, bitmapInfo.stride);
+  if (surface) {
+    surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+    draw(*surface->getCanvas(), info.width(), info.height());
+  }
+  const bool drawn = bool(surface);
+  surface.reset();
+  AndroidBitmap_unlockPixels(env, bitmap);
+  return drawn;
+}
+}
+
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_peach_core_PeachBackground_read(
     JNIEnv* env, jclass, jlong handle, jlong node) {
+  namespace style = peach_style_store;
   auto* core = reinterpret_cast<peach_core*>(handle);
   const peach_core_impl::SurfaceScope scope(core, static_cast<peach_node>(node));
   const int slot = peach_core_impl::slotOf(core, node);
-  if (slot < 0 || !scope) return nullptr;
+  if (slot < 0 || !scope || style::visualVisibility(slot) != PEACH_ENUM_visibility_visible) return nullptr;
   std::vector<double> words;
-  peach_core_impl::painterGradientPaint(core, slot, words);
   const auto* d = core->table->doubles(slot);
-  if ((core->table->integers(slot)[peach_scene::kPaintBits] & peach_scene::kPaintBorder) &&
+  const int bits = core->table->integers(slot)[peach_scene::kPaintBits];
+  const auto raster = [&](peach_composite::PaintKind item, const peach_paint::CssRaster& picture) {
+    const auto& bounds = picture.bounds;
+    // a double keeps 53 bits of the key whole
+    words.insert(words.end(), {double(item), 5, -bounds.top(), bounds.right() - d[peach_scene::kWidth],
+        bounds.bottom() - d[peach_scene::kHeight], -bounds.left(), double(picture.key >> 11)});
+  };
+  if (const auto background = peach_paint::cssBackgroundRaster(slot, core->active->device.dark))
+    raster(peach_composite::kPaintBlendedBackgroundItem, *background);
+  else {
+    if ((bits & peach_scene::kPaintGradient) && style::gradientHasBackgroundBoxes(slot)) {
+      peach_core_impl::painterBackgroundTextPaint(core, slot, words);
+      if (style::backgroundClip(slot) != style::BackgroundBox::Border)
+        peach_core_impl::layersFillPaint(core, slot, words);
+    }
+    peach_core_impl::painterGradientPaint(core, slot, words);
+  }
+  if ((bits & peach_scene::kPaintBorder) &&
       std::any_of(d + peach_scene::kBorderWidths, d + peach_scene::kBorderWidths + 4, [](double width) { return width > 0; })) {
+    const auto image = peach_paint::cssBorderImageRaster(slot);
+    if (image) raster(peach_composite::kPaintGeneratedBorderImageItem, *image);
     const auto* colors = core->table->floats(slot) + peach_scene::kBorderColors;
     words.insert(words.end(), {double(peach_composite::kPaintBorderItem), 21});
     words.insert(words.end(), d + peach_scene::kBorderWidths, d + peach_scene::kBorderWidths + 4);
-    words.insert(words.end(), colors, colors + 16);
-    words.push_back((core->table->integers(slot)[peach_scene::kPaintBits] >> peach_scene::kPaintBorderStyleShift) &
-        peach_scene::kPaintBorderStyleMask);
+    // the image takes the border's place, and the border keeps its room
+    if (image) words.insert(words.end(), 16, 0.);
+    else words.insert(words.end(), colors, colors + 16);
+    words.push_back((bits >> peach_scene::kPaintBorderStyleShift) & peach_scene::kPaintBorderStyleMask);
   }
   const auto& boxes = peach_core_impl::shadowStyleBoxes(core->shadowStyles, core, slot);
   for (auto box = boxes.rbegin(); box != boxes.rend(); ++box) {
@@ -508,20 +562,60 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_peach_core_PeachBackground_re
     words.insert(words.end(), {double(peach_composite::kPaintBoxShadowItem), 9, box->offsetX, box->offsetY,
         box->blur / 2, box->spread, color[0], color[1], color[2], color[3], double(box->inset)});
   }
-  if (words.empty()) return nullptr;
-  const auto result = env->NewDoubleArray(words.size());
-  if (result) env->SetDoubleArrayRegion(result, 0, words.size(), words.data());
-  return result;
+  return doubleArray(env, words);
 }
 
-// the standard deviation of the filter's first blur, 0 without one
-extern "C" JNIEXPORT jdouble JNICALL Java_dev_peach_core_PeachBackground_blur(
-    JNIEnv*, jclass, jlong handle, jlong node) {
+// the picture a raster item of the read stands for, over the item's bounds
+extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachBackground_raster(
+    JNIEnv* env, jclass, jlong handle, jlong node, jint item, jobject bitmap) {
   auto* core = reinterpret_cast<peach_core*>(handle);
   const peach_core_impl::SurfaceScope scope(core, static_cast<peach_node>(node));
   const int slot = peach_core_impl::slotOf(core, node);
-  if (slot < 0 || !scope) return 0;
-  return peach_paint::cssFilterBlur(slot);
+  if (slot < 0 || !scope) return;
+  const bool border = item == peach_composite::kPaintGeneratedBorderImageItem;
+  const bool dark = core->active->device.dark;
+  const auto picture = border ? peach_paint::cssBorderImageRaster(slot) : peach_paint::cssBackgroundRaster(slot, dark);
+  if (!picture) return;
+  drawBitmap(env, bitmap, [&](SkCanvas& canvas, int width, int height) {
+    canvas.scale(width / picture->bounds.width(), height / picture->bounds.height());
+    canvas.translate(-picture->bounds.left(), -picture->bounds.top());
+    if (border) peach_paint::paintCssBorderImage(canvas, slot);
+    else peach_paint::paintCssBackground(canvas, slot, dark);
+  });
+}
+
+// the standard deviation of the filter's first blur, the revision of a mask that takes a picture, then the
+// paths a node is clipped to and the gradients it is masked by; null for a node with none of them. a blur
+// spreads past the box, where a gradient would go on
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_peach_core_PeachEffects_read(
+    JNIEnv* env, jclass, jlong handle, jlong node, jboolean pictured) {
+  auto* core = reinterpret_cast<peach_core*>(handle);
+  const peach_core_impl::SurfaceScope scope(core, static_cast<peach_node>(node));
+  const int slot = peach_core_impl::slotOf(core, node);
+  if (slot < 0 || !scope) return nullptr;
+  const auto* d = core->table->doubles(slot);
+  const auto& facts = peach_paint::nodeFacts(slot);
+  const double blur = peach_paint::cssFilterBlur(slot);
+  const bool masked = facts.gradientMask && d[peach_scene::kWidth] > 0 && d[peach_scene::kHeight] > 0;
+  if (!(blur > 0) && !masked && !facts.cssClip) return nullptr;
+  std::vector<double> words{blur, 0};
+  peach_core_impl::painterClipPath(core, slot, words);
+  if (masked && (pictured || blur > 0 || !peach_core_impl::painterMaskLayers(core, slot, words)))
+    words[1] = double(peach_paint::cssMaskRevision(slot));
+  return doubleArray(env, words);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachEffects_mask(
+    JNIEnv* env, jclass, jlong handle, jlong node, jobject bitmap) {
+  auto* core = reinterpret_cast<peach_core*>(handle);
+  const peach_core_impl::SurfaceScope scope(core, static_cast<peach_node>(node));
+  const int slot = peach_core_impl::slotOf(core, node);
+  if (slot < 0 || !scope || !peach_paint::nodeFacts(slot).gradientMask) return;
+  const auto* d = core->table->doubles(slot);
+  drawBitmap(env, bitmap, [&](SkCanvas& canvas, int width, int height) {
+    canvas.scale(width / d[peach_scene::kWidth], height / d[peach_scene::kHeight]);
+    peach_paint::paintCssMask(canvas, slot);
+  });
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_dev_peach_core_PeachVector_revision(JNIEnv*, jclass, jlong handle, jlong node) {
@@ -552,27 +646,13 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_peach_core_PeachVector_raster(
   if (peach_vector_read(reinterpret_cast<peach_core*>(handle), node, &bytes, &length, &revision) != PEACH_OK
       || revision == static_cast<uint64_t>(previous)) return previous;
 
-  AndroidBitmapInfo bitmapInfo{};
-  void* pixels = nullptr;
-  if (AndroidBitmap_getInfo(env, bitmap, &bitmapInfo) != ANDROID_BITMAP_RESULT_SUCCESS ||
-      bitmapInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
-      AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return previous;
-  const auto info = SkImageInfo::Make(bitmapInfo.width, bitmapInfo.height, kRGBA_8888_SkColorType,
-      kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
-  auto surface = SkSurfaces::WrapPixels(info, pixels, bitmapInfo.stride);
-  if (surface) {
-    auto* canvas = surface->getCanvas();
-    canvas->clear(SK_ColorTRANSPARENT);
-    canvas->scale(density, density);
-    if (length) {
-      std::vector<double> words(length / sizeof(double));
-      std::memcpy(words.data(), bytes, length);
-      peachDrawVector(canvas, words.data(), words.size(), bitmapInfo.width / density, bitmapInfo.height / density);
-    }
-  }
-  const bool rendered = bool(surface);
-  surface.reset();
-  AndroidBitmap_unlockPixels(env, bitmap);
+  const bool rendered = drawBitmap(env, bitmap, [&](SkCanvas& canvas, int width, int height) {
+    canvas.scale(density, density);
+    if (!length) return;
+    std::vector<double> words(length / sizeof(double));
+    std::memcpy(words.data(), bytes, length);
+    peachDrawVector(&canvas, words.data(), words.size(), width / density, height / density);
+  });
   return rendered ? static_cast<jlong>(revision) : previous;
 }
 

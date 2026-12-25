@@ -9,7 +9,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
@@ -87,6 +86,10 @@ public final class PeachMount {
   private static final int SCROLL_TO_END = 1;
   private static final int FLASH_SCROLL_INDICATORS = 2;
   private static final int SEEK_SCROLL_END = 3;
+  // the low bits of a background revision, peach_core_mount.h's PEACH_MOUNT_PAINTS and those below it
+  private static final int PAINTS = 1;
+  private static final int EFFECTS = 2;
+  private static final int CLIPPED_AWAY = 4;
   // peach_mount_interface_style
   private static final int INTERFACE_INHERIT = 0;
   private static final int INTERFACE_DARK = 2;
@@ -159,7 +162,8 @@ public final class PeachMount {
     }
   }
 
-  private static final class PictureView extends ImageView {
+  private static final class PictureView extends ImageView implements PeachEffects.SelfDrawn {
+    private PeachEffects effects;
     private boolean repeat;
     private Paint tilePaint;
     private Matrix tileMatrix;
@@ -167,6 +171,16 @@ public final class PeachMount {
     PictureView(Context context) {
       super(context);
       setScaleType(ScaleType.MATRIX);
+    }
+
+    @Override public void setEffects(PeachEffects next) {
+      effects = next;
+      invalidate();
+    }
+
+    @Override public void draw(Canvas canvas) {
+      if (effects == null) super.draw(canvas);
+      else effects.draw(canvas, this, super::draw);
     }
 
     void setRepeat(boolean value) {
@@ -204,12 +218,29 @@ public final class PeachMount {
     }
   }
 
-  private static final class Box extends FrameLayout {
+  private static final class Box extends FrameLayout implements PeachEffects.SelfDrawn {
     final PeachContentClip clip = new PeachContentClip(this);
+    private PeachEffects effects;
 
     Box(Context context) { super(context); }
 
+    @Override public void setEffects(PeachEffects next) {
+      effects = next;
+      invalidate();
+    }
+
+    @Override public void draw(Canvas canvas) {
+      if (effects == null) super.draw(canvas);
+      else effects.draw(canvas, this, super::draw);
+    }
+
     @Override protected void dispatchDraw(Canvas canvas) {
+      // android draws a box without a background by this alone
+      if (effects == null) drawChildren(canvas);
+      else effects.draw(canvas, this, this::drawChildren);
+    }
+
+    private void drawChildren(Canvas canvas) {
       int saved = clip.apply(canvas);
       super.dispatchDraw(canvas);
       canvas.restoreToCount(saved);
@@ -500,6 +531,7 @@ public final class PeachMount {
     long backgroundRevision;
     double backgroundWidth, backgroundHeight;
     PeachBackground background;
+    PeachEffects effects;
     ViewFeedback systemButton;
     int systemButtonRevision;
     int scrollShift, appliedScrollShift;
@@ -1202,13 +1234,24 @@ public final class PeachMount {
           return new Node(nativeScroll, touchContent);
         }
         FrameLayout content = cssScroll != 0 ? new PeachScrollContent(context) : new FrameLayout(context);
-        class Horizontal extends HorizontalScrollView implements ScrollIndicators {
+        class Horizontal extends HorizontalScrollView implements ScrollIndicators, PeachEffects.SelfDrawn {
           final PlainScrollDrag drag = new PlainScrollDrag(handle, true, cssScroll != 0);
           final PeachContentClip clip = new PeachContentClip(this);
+          private PeachEffects effects;
 
           float downX;
 
           Horizontal(Context context) { super(context); }
+
+          @Override public void setEffects(PeachEffects next) {
+            effects = next;
+            invalidate();
+          }
+
+          @Override public void draw(Canvas canvas) {
+            if (effects == null) super.draw(canvas);
+            else effects.draw(canvas, this, super::draw);
+          }
 
           @Override protected void dispatchDraw(Canvas canvas) {
             int saved = clip.apply(canvas);
@@ -1316,11 +1359,22 @@ public final class PeachMount {
           node.clip = scroll.clip;
           return node;
         }
-        class Vertical extends ScrollView implements ScrollIndicators {
+        class Vertical extends ScrollView implements ScrollIndicators, PeachEffects.SelfDrawn {
           final PlainScrollDrag drag = new PlainScrollDrag(handle, false, cssScroll != 0);
           final PeachContentClip clip = new PeachContentClip(this);
+          private PeachEffects effects;
 
           Vertical(Context context) { super(context); }
+
+          @Override public void setEffects(PeachEffects next) {
+            effects = next;
+            invalidate();
+          }
+
+          @Override public void draw(Canvas canvas) {
+            if (effects == null) super.draw(canvas);
+            else effects.draw(canvas, this, super::draw);
+          }
 
           @Override protected void dispatchDraw(Canvas canvas) {
             int saved = clip.apply(canvas);
@@ -2737,16 +2791,19 @@ public final class PeachMount {
     }
     applyTransform(node, transform);
     view.setAlpha(opacity);
-    boolean styledBackground = radii != null || backgroundRevision != 0
+    boolean paints = (backgroundRevision & PAINTS) != 0;
+    boolean styledBackground = radii != null || paints
         || (outlineWidth > 0 && Color.alpha(outlineColor) > 0);
     if (styledBackground != (node.background != null) || backgroundRevision != node.backgroundRevision
-        || (backgroundRevision != 0 && (width != node.backgroundWidth || height != node.backgroundHeight))) {
-      node.background = styledBackground
-          ? PeachBackground.create(core, handle, backgroundRevision != 0, metrics.density, images) : null;
-      // hwui turns a blur effect's radius into the sigma 0.57735 * radius + 0.5
-      float sigma = backgroundRevision != 0 ? (float) PeachBackground.blur(core, handle) * metrics.density : 0;
-      view.setRenderEffect(sigma > 0.5f ? RenderEffect.createBlurEffect((sigma - 0.5f) / 0.57735f,
-          (sigma - 0.5f) / 0.57735f, Shader.TileMode.DECAL) : null);
+        || (backgroundRevision != 0 && (width != node.backgroundWidth || height != node.backgroundHeight
+            || drawn != (node.drawn != null)))) {
+      // the pixels a box of this size takes wherever it lies, which its frame rounds down at some places
+      int coveredWidth = (int) Math.ceil(width * metrics.density);
+      int coveredHeight = (int) Math.ceil(height * metrics.density);
+      node.background = styledBackground ? PeachBackground.create(node.background, core, handle,
+          paints, drawn, coveredWidth, coveredHeight, metrics.density, images) : null;
+      node.effects = PeachEffects.apply(node.effects, view, core, handle, (backgroundRevision & EFFECTS) != 0,
+          (backgroundRevision & CLIPPED_AWAY) != 0, drawn, coveredWidth, coveredHeight, metrics.density);
       node.backgroundRevision = backgroundRevision;
       node.backgroundWidth = width;
       node.backgroundHeight = height;
@@ -2765,7 +2822,11 @@ public final class PeachMount {
     }
     ViewFeedback viewFeedback = button != null ? systemButton(node, button) : feedback.get(handle);
     if (viewFeedback != null) viewFeedback.apply(view, node.background, background);
-    else if (node.background == null) {
+    // a drawn scroller's surface clips and masks what it paints, and the view would show under it uncut
+    else if (drawn && ((node.background != null && node.background.shared)
+        || (node.effects != null && node.effects.cuts()))) {
+      if (view.getBackground() != null) view.setBackground(null);
+    } else if (node.background == null) {
       if (background != Color.TRANSPARENT || view.getBackground() != null)
         view.setBackgroundColor(background);
     } else if (view.getBackground() != node.background) view.setBackground(node.background);

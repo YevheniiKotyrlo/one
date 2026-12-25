@@ -6,17 +6,13 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.DashPathEffect;
-import android.graphics.LinearGradient;
-import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
-import android.graphics.SweepGradient;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
@@ -27,20 +23,28 @@ import java.util.function.IntFunction;
 final class PeachBackground extends LayerDrawable {
   private static final int DASHED = 1;
   private static final int DOTTED = 2;
+  private static final int FILL = 1;
   private static final int BORDER = 2;
   private static final int DOUBLE = 3;
   private static final int BOX_SHADOW = 7;
   private static final int GRADIENT = 8;
   private static final int IMAGE = 15;
+  private static final int TEXT = 18;
+  private static final int BORDER_IMAGE = 24;
+  private static final int BLENDED = 25;
+  private static final int KIND = 0xff;
   private static final int TEXT_CLIP = 1 << 8;
-  private static final int BORDER_AREA_CLIP = 1 << 9;
   private static final int NEAREST = 1 << 10;
-  private static final int RADIAL = 1;
-  private static final int CONIC = 2;
   private static native double[] read(long core, long node);
-  static native double blur(long core, long node);
+  private static native void raster(long core, long node, int item, Bitmap bitmap);
   private final Path shape = new Path();
   private float[] radii;
+  // the layers that end inside the border box, or null
+  private final Layer[] insetLayers;
+  // the pictures the core draws of layers that blend and of a border image, or null
+  private final Raster blended, borderImage;
+  // it holds the text or a picture of the core's, which a drawn scroller's surface paints itself
+  final boolean shared;
   private Paint outlinePaint;
   private float outlineWidth, outlineOffset;
   private int outlineStyle;
@@ -61,19 +65,42 @@ final class PeachBackground extends LayerDrawable {
   Path contentClip;
   private Paint[] borderPaints;
 
-  static PeachBackground create(long core, long node, boolean painted, float density,
+  // a picture the previous background holds is kept while it would come out the same
+  static PeachBackground create(PeachBackground previous, long core, long node, boolean painted, boolean drawn,
+                                int width, int height, float density,
                                 IntFunction<PeachImageLoader.Picture> images) {
     double[] layers = painted ? read(core, node) : null;
     double[] border = null;
     ArrayList<double[]> shadows = new ArrayList<>();
     ArrayList<Drawable> children = new ArrayList<>();
     children.add(new ColorDrawable());
+    ArrayList<Layer> insetLayers = null;
+    Path text = null;
+    Raster blended = null, borderImage = null;
+    boolean shared = false;
     for (int index = 0; layers != null && index < layers.length;) {
       int flags = (int) layers[index++];
       int length = (int) layers[index++];
       int offset = index;
       index += length;
-      if ((flags & (TEXT_CLIP | BORDER_AREA_CLIP)) != 0) continue;
+      int kind = flags & KIND;
+      if (kind == TEXT) {
+        text = PeachEffects.path(layers, offset, index);
+        shared = true;
+        continue;
+      }
+      if (kind == BLENDED || kind == BORDER_IMAGE) {
+        shared = true;
+        if (drawn) continue;
+        Raster kept = previous == null ? null : kind == BLENDED ? previous.blended : previous.borderImage;
+        Raster raster = new Raster(kept, core, node, kind, layers, offset, width, height, density);
+        if (kind == BLENDED) children.add(blended = raster);
+        else borderImage = raster;
+        continue;
+      }
+      Path glyphs = (flags & TEXT_CLIP) == 0 ? null : text;
+      if (glyphs == null && (flags & TEXT_CLIP) != 0) continue;
+      Layer layer = null;
       if (flags == BORDER && length == 21) {
         border = Arrays.copyOfRange(layers, offset, index);
         continue;
@@ -82,65 +109,157 @@ final class PeachBackground extends LayerDrawable {
         shadows.add(Arrays.copyOfRange(layers, offset, index));
         continue;
       }
-      if ((flags & ~NEAREST) == IMAGE) {
+      if (kind == FILL) {
+        children.set(0, layer = new Fill(layers, length == 8 ? offset + 4 : -1, glyphs));
+      } else if (kind == IMAGE) {
         PeachImageLoader.Picture picture = images.apply((int) layers[offset]);
         if (picture != null && picture.bitmap != null)
-          children.add(new TileLayer(layers, offset + 1, length == 13 ? offset + 9 : -1,
-              picture.bitmap, (flags & NEAREST) == 0, null, null, -1, 0));
-      } else if (flags == GRADIENT) {
-        int count = (int) layers[offset + 4];
-        int extra = length - 5 - count * 5;
-        int shape = (extra & 1) != 0 ? (int) layers[offset + 5 + count * 5] : 0;
-        int[] colors = new int[count];
-        float[] positions = new float[count];
-        int stopOffset = offset + 5;
-        for (int stop = 0; stop < count; stop++, stopOffset += 5) {
-          positions[stop] = (float) layers[stopOffset];
-          colors[stop] = Color.argb((float) layers[stopOffset + 4], (float) layers[stopOffset + 1],
-              (float) layers[stopOffset + 2], (float) layers[stopOffset + 3]);
-        }
-        children.add(new TileLayer(layers, (extra & 8) != 0 ? stopOffset + (extra & 1) : -1,
-            (extra & 4) != 0 ? index - 4 : -1, null, false, colors, positions, offset, shape));
+          children.add(layer = new TileLayer(layers, offset + 1, length == 13 ? offset + 9 : -1, glyphs,
+              picture.bitmap, (flags & NEAREST) == 0, null));
+      } else if (kind == GRADIENT) {
+        // past its points and stops, the length holds a shape, a tile and the edges it stays inside
+        int extra = length - 5 - (int) layers[offset + 4] * 5;
+        PeachGradient gradient = new PeachGradient(layers, offset, (extra & 1) != 0);
+        children.add(layer = new TileLayer(layers, (extra & 8) != 0 ? gradient.end : -1,
+            (extra & 4) != 0 ? index - 4 : -1, glyphs, null, false, gradient));
+      }
+      if (layer != null && layer.clip >= 0) {
+        if (insetLayers == null) insetLayers = new ArrayList<>();
+        insetLayers.add(layer);
       }
     }
-    return new PeachBackground(children.toArray(new Drawable[0]), border, shadows, density);
+    return new PeachBackground(children.toArray(new Drawable[0]),
+        insetLayers == null ? null : insetLayers.toArray(new Layer[0]), blended, borderImage, shared,
+        border, shadows, density);
   }
 
-  private static final class TileLayer extends Drawable {
-    private final double[] values;
-    private final int tile, clip, gradient, shape;
+  // a picture of what the core's painter draws of the box, for what has no drawing here
+  private static final class Raster extends Drawable {
+    // how far it reaches past the box's top, right, bottom and left
+    private final int[] past = new int[4];
+    private final int width, height;
+    private final double key;
     private final Bitmap bitmap;
-    private final int[] colors;
-    private final float[] positions;
-    private final Paint paint = new Paint();
-    private final RectF clipped = new RectF();
+    private final Rect place = new Rect();
+    private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    Raster(Raster previous, long core, long node, int item, double[] values, int offset,
+           int boxWidth, int boxHeight, float density) {
+      for (int side = 0; side < 4; side++) past[side] = Math.round((float) values[offset + side] * density);
+      width = Math.max(1, boxWidth + past[1] + past[3]);
+      height = Math.max(1, boxHeight + past[0] + past[2]);
+      key = values[offset + 4];
+      if (previous != null && previous.key == key && previous.width == width && previous.height == height) {
+        bitmap = previous.bitmap;
+      } else {
+        bitmap = PeachEffects.bitmap(width, height);
+        raster(core, node, item, bitmap);
+      }
+    }
+
+    @Override protected void onBoundsChange(Rect bounds) {
+      place.set(bounds.left - past[3], bounds.top - past[0], bounds.right + past[1], bounds.bottom + past[2]);
+    }
+
+    @Override public void draw(Canvas canvas) { canvas.drawBitmap(bitmap, null, place, paint); }
+    @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+    @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
+    @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+  }
+
+  // one layer of the background, in the part of the box background-clip leaves it
+  private abstract static class Layer extends Drawable {
+    final double[] values;
+    // where the edges it stays inside begin among the values, or -1
+    final int clip;
+    // the box's text, which background-clip: text draws it in, or null
+    final Path glyphs;
+    final Paint paint = new Paint();
+    final RectF clipped = new RectF();
+    // what clips it where the box is rounded
+    Path rounded;
+
+    Layer(double[] values, int clip, Path glyphs) {
+      this.values = values;
+      this.clip = clip;
+      this.glyphs = glyphs;
+      if (glyphs != null) paint.setAntiAlias(true);
+    }
+
+    @Override protected void onBoundsChange(Rect bounds) {
+      clipped.set(bounds);
+      if (clip < 0) return;
+      clipped.top += bounds.height() * values[clip];
+      clipped.right -= bounds.width() * values[clip + 1];
+      clipped.bottom -= bounds.height() * values[clip + 2];
+      clipped.left += bounds.width() * values[clip + 3];
+    }
+
+    // the edges take their part of the box's corners, as the border does of the padding box's
+    void round(Rect bounds, float[] corners) {
+      rounded = null;
+      float[] inner = new float[8];
+      insetCorners(corners, clipped.top - bounds.top, bounds.right - clipped.right,
+          bounds.bottom - clipped.bottom, clipped.left - bounds.left, inner);
+      boolean square = true;
+      for (float corner : inner) square &= corner == 0;
+      if (square) return;
+      rounded = new Path();
+      if (!clipped.isEmpty()) rounded.addRoundRect(clipped, inner, Path.Direction.CW);
+    }
+
+    void clip(Canvas canvas) {
+      if (rounded != null) canvas.clipPath(rounded);
+      else canvas.clipRect(clipped);
+    }
+
+    @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+    @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
+    @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+  }
+
+  // the background color where it does not fill the box
+  private static final class Fill extends Layer {
+    Fill(double[] values, int clip, Path glyphs) { super(values, clip, glyphs); }
+
+    void setColor(int color) {
+      if (paint.getColor() == color) return;
+      paint.setColor(color);
+      invalidateSelf();
+    }
+
+    @Override public void draw(Canvas canvas) {
+      int restore = canvas.save();
+      clip(canvas);
+      if (glyphs != null) canvas.drawPath(glyphs, paint);
+      else canvas.drawRect(clipped, paint);
+      canvas.restoreToCount(restore);
+    }
+  }
+
+  private static final class TileLayer extends Layer {
+    private final int tile;
+    private final Bitmap bitmap;
+    private final PeachGradient gradient;
     private final RectF destination = new RectF();
+    // the text in the one gradient tile that covers the box, or null
+    private Path inTile;
     private float firstX, firstY, tileWidth, tileHeight, stepX, stepY;
     private int columns, rows;
 
-    TileLayer(double[] values, int tile, int clip, Bitmap bitmap, boolean filter,
-              int[] colors, float[] positions, int gradient, int shape) {
-      this.values = values;
+    TileLayer(double[] values, int tile, int clip, Path glyphs, Bitmap bitmap, boolean filter,
+              PeachGradient gradient) {
+      super(values, clip, glyphs);
       this.tile = tile;
-      this.clip = clip;
       this.bitmap = bitmap;
-      this.colors = colors;
-      this.positions = positions;
       this.gradient = gradient;
-      this.shape = shape;
       paint.setFilterBitmap(filter);
     }
 
     @Override protected void onBoundsChange(Rect bounds) {
+      super.onBoundsChange(bounds);
       float width = bounds.width();
       float height = bounds.height();
-      clipped.set(bounds);
-      if (clip >= 0) {
-        clipped.top += height * values[clip];
-        clipped.right -= width * values[clip + 1];
-        clipped.bottom -= height * values[clip + 2];
-        clipped.left += width * values[clip + 3];
-      }
       if (tile < 0) {
         firstX = bounds.left;
         firstY = bounds.top;
@@ -157,40 +276,28 @@ final class PeachBackground extends LayerDrawable {
         stepX = width * (float) values[tile + 6];
         stepY = height * (float) values[tile + 7];
       }
-      if (gradient < 0) return;
-      float x0 = tileWidth * (float) values[gradient];
-      float y0 = tileHeight * (float) values[gradient + 1];
-      float x1 = tileWidth * (float) values[gradient + 2];
-      float y1 = tileHeight * (float) values[gradient + 3];
-      if (colors.length == 1 || (x0 == x1 && y0 == y1)) {
-        paint.setShader(null);
-        paint.setColor(colors[colors.length - 1]);
-      } else {
-        paint.setColor(Color.BLACK);
-        paint.setShader(gradientShader(x0, y0, x1, y1));
+      inTile = null;
+      if (gradient == null) return;
+      if (glyphs != null && rows == 1 && columns == 1 && firstX <= bounds.left && firstY <= bounds.top
+          && firstX + tileWidth >= bounds.right && firstY + tileHeight >= bounds.bottom) {
+        inTile = new Path();
+        glyphs.offset(-firstX, -firstY, inTile);
       }
-    }
-
-    // a radial record's second point is the center plus both radii; a conic one's points
-    // along the angle where the sweep starts
-    private Shader gradientShader(float x0, float y0, float x1, float y1) {
-      if (shape == 0) return new LinearGradient(x0, y0, x1, y1, colors, positions, Shader.TileMode.CLAMP);
-      Matrix matrix = new Matrix();
-      Shader shader;
-      if (shape == RADIAL) {
-        shader = new RadialGradient(x0, y0, x1 - x0, colors, positions, Shader.TileMode.CLAMP);
-        matrix.setScale(1, (y1 - y0) / (x1 - x0), x0, y0);
-      } else {
-        shader = new SweepGradient(x0, y0, colors, positions);
-        matrix.setRotate((float) Math.toDegrees(Math.atan2(y1 - y0, x1 - x0)), x0, y0);
-      }
-      shader.setLocalMatrix(matrix);
-      return shader;
+      Shader shader = gradient.shader(0, 0, tileWidth, tileHeight);
+      paint.setColor(shader == null ? gradient.color() : Color.BLACK);
+      paint.setShader(shader);
     }
 
     @Override public void draw(Canvas canvas) {
       int restore = canvas.save();
-      canvas.clipRect(clipped);
+      clip(canvas);
+      if (inTile != null) {
+        canvas.translate(firstX, firstY);
+        canvas.drawPath(inTile, paint);
+        canvas.restoreToCount(restore);
+        return;
+      }
+      if (glyphs != null) canvas.clipPath(glyphs);
       for (int row = 0; row < rows; row++) {
         float y = firstY + row * stepY;
         for (int column = 0; column < columns; column++) {
@@ -208,20 +315,27 @@ final class PeachBackground extends LayerDrawable {
       }
       canvas.restoreToCount(restore);
     }
-
-    @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
-    @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
-    @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
   }
 
-  private PeachBackground(Drawable[] layers, double[] border, ArrayList<double[]> shadows, float density) {
+  private PeachBackground(Drawable[] layers, Layer[] insetLayers, Raster blended, Raster borderImage, boolean shared,
+                          double[] border, ArrayList<double[]> shadows, float density) {
     super(layers);
+    this.insetLayers = insetLayers;
+    this.blended = blended;
+    this.borderImage = borderImage;
+    this.shared = shared;
     this.border = border;
     this.shadows = shadows;
     this.density = density;
   }
 
-  void setColor(int color) { ((ColorDrawable) getDrawable(0)).setColor(color); }
+  void setColor(int color) {
+    // the picture of blended layers holds the color
+    if (blended != null) return;
+    Drawable fill = getDrawable(0);
+    if (fill instanceof Fill) ((Fill) fill).setColor(color);
+    else ((ColorDrawable) fill).setColor(color);
+  }
 
   void setRadii(float[] next, float density) {
     if (next != null) for (int i = 0; i < 4; i++) next[i] *= density;
@@ -253,6 +367,7 @@ final class PeachBackground extends LayerDrawable {
 
   @Override protected void onBoundsChange(Rect bounds) {
     super.onBoundsChange(bounds);
+    if (borderImage != null) borderImage.setBounds(bounds);
     updateShape(bounds);
   }
 
@@ -262,6 +377,15 @@ final class PeachBackground extends LayerDrawable {
         radii[0], radii[0], radii[1], radii[1], radii[2], radii[2], radii[3], radii[3]
     }, Path.Direction.CW);
     updateBorder(bounds);
+    if (insetLayers != null && !bounds.isEmpty()) for (Layer layer : insetLayers) layer.round(bounds, borderCorners);
+  }
+
+  // the corners of a box inside another, each less the two edges that meet at it
+  private static void insetCorners(float[] outer, float top, float right, float bottom, float left, float[] inner) {
+    for (int corner = 0; corner < 4; corner++) {
+      inner[corner * 2] = Math.max(0, outer[corner * 2] - (corner == 0 || corner == 3 ? left : right));
+      inner[corner * 2 + 1] = Math.max(0, outer[corner * 2 + 1] - (corner < 2 ? top : bottom));
+    }
   }
 
   private void updateBorder(Rect bounds) {
@@ -287,10 +411,7 @@ final class PeachBackground extends LayerDrawable {
     RectF inner = paddingBox;
     inner.set(outer.left + widths[3], outer.top + widths[0], outer.right - widths[1], outer.bottom - widths[2]);
     float[] innerCorners = paddingCorners;
-    for (int corner = 0; corner < 4; corner++) {
-      innerCorners[corner * 2] = Math.max(0, corners[corner * 2] - widths[corner == 0 || corner == 3 ? 3 : 1]);
-      innerCorners[corner * 2 + 1] = Math.max(0, corners[corner * 2 + 1] - widths[corner < 2 ? 0 : 2]);
-    }
+    insetCorners(corners, widths[0], widths[1], widths[2], widths[3], innerCorners);
     if (border == null) return;
     contentClip = new Path();
     if (inner.width() > 0 && inner.height() > 0)
@@ -449,6 +570,7 @@ final class PeachBackground extends LayerDrawable {
     if (borderPaths != null)
       for (int index = 0; index < borderPaths.length; index++) canvas.drawPath(borderPaths[index], borderPaints[index]);
     if (ringPaint != null) drawRing(canvas);
+    if (borderImage != null) borderImage.draw(canvas);
     if (outlinePaint == null) return;
     float halfStroke = outlinePaint.getStrokeWidth() / 2;
     drawOutline(canvas, outlineOffset + halfStroke);

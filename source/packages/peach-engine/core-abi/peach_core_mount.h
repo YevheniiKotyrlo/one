@@ -13,6 +13,17 @@ enum {
   PEACH_MOUNT_HIT_CSS_POINTER_NONE = 4,
 };
 
+// what a host draws of a node beside its plain fill, the low bits of its background_revision
+enum {
+  // layers, a border or shadows
+  PEACH_MOUNT_PAINTS = 1,
+  // a blur, a clip-path or a mask
+  PEACH_MOUNT_EFFECTS = 2,
+  // the clip-path leaves nothing of it, so nothing else of it is read
+  PEACH_MOUNT_CLIPPED_AWAY = 4,
+  PEACH_MOUNT_DARK = 8,
+};
+
 typedef enum peach_mount_interface_style {
   PEACH_MOUNT_INTERFACE_UNSPECIFIED,
   PEACH_MOUNT_INTERFACE_LIGHT,
@@ -40,6 +51,7 @@ typedef struct peach_mount_node {
   size_t text_len;
   // row-major local transform in layout units, or null for identity.
   const double* transform;
+  // 0 without any PEACH_MOUNT_PAINTS bits, else those bits below a number that moves with what they name
   uint64_t background_revision;
 } peach_mount_node;
 

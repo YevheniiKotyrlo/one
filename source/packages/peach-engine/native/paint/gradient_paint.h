@@ -204,6 +204,8 @@ struct Mask {
   std::vector<std::shared_ptr<peach_paint::SvgImage>> vectors;
   std::array<SkRect, 4> boxes{};
   sk_sp<SkShader> shader;
+  // which of all the shaders ever prepared this one is
+  uint64_t revision = 0;
   bool valid = false;
 };
 

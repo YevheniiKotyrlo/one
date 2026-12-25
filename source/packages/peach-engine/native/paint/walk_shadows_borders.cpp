@@ -5,6 +5,8 @@
 #include "include/core/SkVertices.h"
 #include "src/core/SkLatticeIter.h"
 
+#include <bit>
+
 using namespace peach_walk;
 using namespace peach_scene;
 
@@ -1091,6 +1093,8 @@ SkRect prepareGradientMask(SkCanvas* canvas, int slot, double x, double y, doubl
                                 : std::move(source);
         }
         painter.shader = std::move(combined);
+        static uint64_t revisions = 0;
+        painter.revision = ++revisions;
     }
     return bounds;
 }
@@ -1616,6 +1620,106 @@ sk_sp<SkImage> rasterCssBorderArea(int slot, double scale, bool text) {
 }
 
 }  // namespace peach_paint
+
+#if defined(__ANDROID__)
+namespace {
+
+SkRect prepareBoxMask(int slot) {
+    const auto* d = doubles(slot);
+    const auto box = SkRect::MakeWH(d[kWidth], d[kHeight]);
+    return prepareGradientMask(nullptr, slot, 0, 0, box.width(), box.height(), &box);
+}
+
+struct RasterKey {
+    uint64_t value = 0;
+    void add(double part) {
+        value = (value ^ std::bit_cast<uint64_t>(part)) * 0x9e3779b97f4a7c15;
+        value ^= value >> 32;
+    }
+    void add(const double* parts, size_t count) {
+        for (size_t i = 0; i < count; ++i) add(parts[i]);
+    }
+};
+
+}  // namespace
+
+uint64_t peach_paint::cssMaskRevision(int slot) {
+    prepareBoxMask(slot);
+    return peach_style_store::gradientMaskPainter(slot)->revision;
+}
+
+void peach_paint::paintCssMask(SkCanvas& canvas, int slot) {
+    const auto bounds = prepareBoxMask(slot);
+    SkPaint paint;
+    paint.setShader(peach_style_store::gradientMaskPainter(slot)->shader);
+    paint.setAntiAlias(true);
+    canvas.drawRect(bounds, paint);
+}
+
+std::optional<peach_paint::CssRaster> peach_paint::cssBackgroundRaster(int slot, bool dark) {
+    namespace style = peach_style_store;
+    const auto* d = doubles(slot);
+    const int bits = ints(slot)[kPaintBits];
+    const double width = d[kWidth], height = d[kHeight];
+    if (!(bits & kPaintGradient) || !(width > 0 && height > 0) ||
+        (style::backgroundBlendModes(slot).empty() && !style::backgroundHasBorderAreaClip(slot))) return {};
+    const auto& background = ensureGradientPainter(slot);
+    RasterKey key;
+    key.add(double(style::gradientRevision(slot)));
+    key.add(dark);
+    for (int channel = 0; channel < 4; ++channel) key.add(floats(slot)[kFill + channel]);
+    key.add(bits & (kPaintBorderStyleMask << kPaintBorderStyleShift));
+    key.add(d + kBorderWidths, 4);
+    key.add(d + kRadii, 4);
+    key.add(d[kShape]);
+    key.add(d + kScrollX, 2);
+    if (style::gradientHasBackgroundBoxes(slot)) {
+        double content[4]{};
+        peach_layout::contentInsets(slot, content, nullptr);
+        key.add(content, 4);
+    }
+    const auto viewport = style::fixedBackgroundViewport(slot, paintDevice.width, paintDevice.height);
+    for (const double edge : {viewport.left, viewport.top, viewport.width, viewport.height}) key.add(edge);
+    for (const auto& image : background.images) key.add(image ? image->uniqueID() : 0);
+    for (const auto& vector : background.vectors) key.add(std::bit_cast<double>(uint64_t(uintptr_t(vector.get()))));
+    if (background.hasTextClip) key.add(background.textClip.getGenerationID());
+    return CssRaster{SkRect::MakeWH(width, height), key.value};
+}
+
+void peach_paint::paintCssBackground(SkCanvas& canvas, int slot, bool dark) {
+    paintOwnBackground(&canvas, false, dark, slot, 0, 0, false);
+}
+
+std::optional<peach_paint::CssRaster> peach_paint::cssBorderImageRaster(int slot) {
+    const auto image = cssBorderImagePosition(slot);
+    if (image == cssBorderImages.end() || image->slot != slot || peach_layout::collapsesTableBorder(slot))
+        return {};
+    const auto* d = doubles(slot);
+    const auto* border = d + kBorderWidths;
+    resolveBorderImage(*image, d[kWidth], d[kHeight], border, paintDevice.scale);
+    const auto bounds = image->area(SkRect::MakeWH(d[kWidth], d[kHeight]), border);
+    if (!image->image || bounds.isEmpty()) return {};
+    RasterKey key;
+    key.add(image->image->uniqueID());
+    key.add(image->slices.data(), 4);
+    key.add(border, 4);
+    for (const auto& width : image->widths) {
+        key.add(int(width.unit));
+        key.add(width.value);
+        key.add(width.fraction);
+    }
+    for (const auto repeat : image->repeat) key.add(int(repeat));
+    key.add(image->fill);
+    key.add(peach_style_store::visualPixelatedImages(slot));
+    return CssRaster{bounds, key.value};
+}
+
+void peach_paint::paintCssBorderImage(SkCanvas& canvas, int slot) {
+    const auto* d = doubles(slot);
+    paintNodeBorder(&canvas, slot, 0, 0, d[kWidth], d[kHeight], d[kShape], ints(slot)[kPaintBits],
+                    paintDevice.scale, paintsAndroid, false);
+}
+#endif
 
 SkRect peach_paint::clipCssMask(SkCanvas& canvas, int slot, double x, double y, double width, double height) {
     const auto bounds = prepareGradientMask(&canvas, slot, x, y, width, height);
