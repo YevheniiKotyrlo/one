@@ -766,7 +766,7 @@ void measureFont(LengthContext& lengths, const FontFace& font, double size, unsi
 unsigned fontUnitsIn(ValueView value) {
   unsigned units = 0;
   for (const auto& token : value) {
-    if (token.kind != Kind::Dimension) continue;
+    if (token.kind != Kind::Dimension || token.text == "px") continue;
     if (cssEqual(token.text, "ch")) units |= Ch;
     if (cssEqual(token.text, "ex")) units |= Ex;
     if (cssEqual(token.text, "lh")) units |= Lh;
@@ -1906,13 +1906,16 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
   unsigned inheritedUnits = 0;
   for (const auto& declaration : declarations) {
     if (declaration.pre && declaration.pre->hasConstant) continue;
-    const unsigned used = fontUnitsIn(declaration.value()) & ~Lh;
+    const unsigned used = fontUnitsIn(declaration.value());
     if (!used) continue;
     fontUnits_ |= used;
     const std::string_view name = declaration.authored->name;
     if (name == "font-size" || name == "font") inheritedUnits |= used;
+    if (name == "line-height") inheritedUnits |= used & Lh;
   }
-  if (inheritedUnits) measureFont(lengths_, font(), inheritedFont, inheritedUnits, inputs_);
+  if (inheritedUnits) measureFont(lengths_, font(), inheritedFont, inheritedUnits & ~Lh, inputs_);
+  if ((inheritedUnits & Lh) && !lengths_.lineHeight) lengths_.lineHeight = normalLineHeight();
+  const auto parentLineHeight = lengths_.lineHeight;
   if (tag.size() == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6') {
     heading_ = tag[1] - '1';
     text_.fontSize *= headingScale[heading_];
@@ -1944,6 +1947,7 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
     unsigned variant = 0;
   };
   std::vector<std::optional<ShorthandText>> shorthandText;
+  std::vector<const ResolvedDeclaration*> lineHeights;
   for (const auto& decl : declarations) {
     if (decl.pre && decl.pre->hasConstant) continue;
     const std::string_view name = decl.authored->name;
@@ -1978,6 +1982,7 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
         }
       }
     } else if (name == "font") {
+      lineHeights.push_back(&decl);
       const bool inherit = word(value, "inherit") || word(value, "unset");
       if (inherit || word(value, "initial")) {
         accepted_ = true;
@@ -2051,6 +2056,8 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
     } else if (name == "font-family" || name == "font-style") {
       if (decl.changed && !decl.substituted) continue;
       accepted_ |= set(name, value, decl.authored->inlineNumber);
+    } else if (name == "line-height" && (!decl.changed || decl.substituted)) {
+      lineHeights.push_back(&decl);
     }
   }
   const bool followsPreference = text_.followsColorSchemePreference();
@@ -2075,11 +2082,51 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
   else if (!parent_ && dark_)
     records.set(Group::Inherited, PEACH_FIELD_color, PEACH_STYLE_NUMBER,
                 current_[0], current_[1], current_[2], current_[3]);
-  if (fontUnits_) measureFont(lengths_, font(), text_.fontSize, fontUnits_, inputs_);
-  if (text_.lineHeightRatio)
-    lengths_.lineHeight = *text_.lineHeightRatio * text_.fontSize;
+  if (fontUnits_) measureFont(lengths_, font(), text_.fontSize, fontUnits_ & ~Lh, inputs_);
+  lengths_.lineHeight = text_.lineHeightRatio ? std::optional(*text_.lineHeightRatio * text_.fontSize) : text_.lineHeight;
 
+  // every other property measures lh by the line height the element ends with
   auto shorthand = shorthandText.begin();
+  for (const auto* decl : lineHeights) {
+    auto value = decl->value();
+    if (decl->authored->name == "font") {
+      const auto& font = *shorthand++;
+      if (!font) continue;
+      value = font->lineHeight;
+    }
+    if (word(value, "inherit") || word(value, "unset")) {
+      const ComputedText defaults;
+      const auto& inherited = parent_ ? parent_->text() : defaults;
+      text_.lineHeightRatio = inherited.lineHeightRatio;
+      lengths_.lineHeight = text_.lineHeightRatio ? std::optional(*text_.lineHeightRatio * text_.fontSize)
+                                                  : inherited.lineHeight;
+      accepted_ = true;
+    } else if (value.empty() || word(value, "normal") || word(value, "initial")) {
+      accepted_ = true;
+      text_.lineHeightRatio.reset();
+      lengths_.lineHeight.reset();
+    } else {
+      const auto before = std::exchange(lengths_.lineHeight, parentLineHeight);
+      const auto resolved = parse("line-height", value, decl->authored->inlineNumber);
+      if (!resolved) {
+        lengths_.lineHeight = before;
+        continue;
+      }
+      accepted_ = true;
+      text_.lineHeightRatio.reset();
+      if (auto math = parseMath(value)) {
+        if (auto quantity = evaluateMath(*math, lengths_, result.dependencies.bits);
+            quantity && quantity->kind == Unit::Number) text_.lineHeightRatio = quantity->value;
+      }
+      lengths_.lineHeight = resolved->front().value[0];
+    }
+  }
+  text_.lineHeight = lengths_.lineHeight;
+  if (((fontUnits_ & Lh) || tag == "html") && !lengths_.lineHeight) lengths_.lineHeight = normalLineHeight();
+  if (tag == "html") lengths_.rootLineHeight = *lengths_.lineHeight;
+  result.rootLineHeight = lengths_.rootLineHeight;
+
+  shorthand = shorthandText.begin();
   const auto setVariant = [&](unsigned bits, unsigned mask) {
     const auto previous = firstValue(records.get(Group::Inherited, PEACH_FIELD_fontVariant));
     const auto next = (static_cast<unsigned>(previous) & ~mask) | bits;
@@ -2100,16 +2147,11 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
       if ((word(height, "inherit") || word(height, "unset")) && parent_) {
         setVariant(parentVariant, ~0u);
         fromParent(*cssProperty("font-variation-settings"));
-        text_.lineHeightRatio = parent_->text().lineHeightRatio;
-        lengths_.lineHeight = text_.lineHeightRatio ? std::optional(*text_.lineHeightRatio * text_.fontSize)
-                                                    : parent_->text().lineHeight;
-        continue;
+      } else {
+        setVariant(font->variant, ~0u);
+        records.erase(Group::Inherited, PEACH_FIELD_fontVariationSettings);
       }
-      setVariant(font->variant, ~0u);
-      records.erase(Group::Inherited, PEACH_FIELD_fontVariationSettings);
-      name = "line-height";
-      value = word(height, "initial") || word(height, "inherit") || word(height, "unset")
-          ? ValueView{} : height;
+      continue;
     }
     if (name == "-webkit-text-fill-color") {
       textFills.push_back(&decl);
@@ -2308,29 +2350,7 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
       }
       continue;
     }
-    if (name == "line-height") {
-      if (word(value, "inherit") || word(value, "unset")) {
-        const ComputedText defaults;
-        const auto& inherited = parent_ ? parent_->text() : defaults;
-        text_.lineHeightRatio = inherited.lineHeightRatio;
-        lengths_.lineHeight = text_.lineHeightRatio ? std::optional(*text_.lineHeightRatio * text_.fontSize)
-                                                    : inherited.lineHeight;
-        accepted_ = true;
-      } else if (value.empty() || word(value, "normal") || word(value, "initial")) {
-        accepted_ = true;
-        text_.lineHeightRatio.reset();
-        lengths_.lineHeight.reset();
-      } else if (auto resolved = parse(name, value, decl.authored->inlineNumber)) {
-        accepted_ = true;
-        text_.lineHeightRatio.reset();
-        if (auto math = parseMath(value)) {
-          if (auto quantity = evaluateMath(*math, lengths_, result.dependencies.bits);
-              quantity && quantity->kind == Unit::Number) text_.lineHeightRatio = quantity->value;
-        }
-        lengths_.lineHeight = resolved->front().value[0];
-      }
-      continue;
-    }
+    if (name == "line-height") continue;
     if ((name == "letter-spacing" || name == "word-spacing") && word(value, "normal")) {
       accepted_ = true;
       records.erase(Group::Inherited, property->field);
@@ -2354,9 +2374,6 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
     else accepted_ |= set(name, value, decl.authored->inlineNumber);
   }
   // inheritance and em-based geometry use the authored metrics; layout and paint share the adjusted runs
-  text_.lineHeight = lengths_.lineHeight;
-  if (tag == "html") lengths_.rootLineHeight = lengths_.lineHeight ? *lengths_.lineHeight : normalLineHeight();
-  result.rootLineHeight = lengths_.rootLineHeight;
   double scale = 1;
   if (const auto scaleFont = inputs_.query.scaleFont) {
     records.set(Group::Inherited, PEACH_FIELD__allowFontScaling, PEACH_STYLE_NUMBER, 0);
