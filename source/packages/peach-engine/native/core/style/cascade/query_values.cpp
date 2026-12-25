@@ -138,8 +138,8 @@ std::optional<double> mediaOperand(const MediaFeature& test, ValueView value) {
 class ValueQuery {
  public:
   ValueQuery(const QueryEnvironment& environment, const LookupVariable& lookup,
-             const FindVariableRegistration& registration, QueryInputs& reads)
-    : environment_(environment), lookup_(lookup), registration_(registration), reads_(reads) {}
+             const FindVariableRegistration& registration, QueryInputs& reads, const ComputeLength& length)
+    : environment_(environment), lookup_(lookup), registration_(registration), reads_(reads), length_(length) {}
 
   Result evaluate(ValueView value, bool media = false, unsigned depth = 0) const {
     value = trimValue(value);
@@ -234,9 +234,9 @@ class ValueQuery {
       return Result::Unknown;
     const auto actual = lookup_(name.front().text);
     if (!actual) return Result::False;
-    const bool match = colon == value.size()
-      ? stylePropertySet(actual, registration_ ? registration_(name.front().text) : nullptr)
-      : serializeValue(trimValue(*actual)) == serializeValue(trimValue(value.subspan(colon + 1)));
+    const auto* registration = registration_ ? registration_(name.front().text) : nullptr;
+    const bool match = colon == value.size() ? stylePropertySet(actual, registration)
+      : stylePropertyIs(actual, serializeValue(trimValue(value.subspan(colon + 1))), registration, length_, lookup_);
     return match ? Result::True : Result::False;
   }
 
@@ -244,15 +244,21 @@ class ValueQuery {
   const LookupVariable& lookup_;
   const FindVariableRegistration& registration_;
   QueryInputs& reads_;
+  const ComputeLength& length_;
 };
 
+bool sameComputed(const SharedValue& a, const SharedValue& b) {
+  return std::ranges::equal(trimValue(*a), trimValue(*b), [](const auto& left, const auto& right) {
+    return left.kind == right.kind && left.number == right.number && left.text == right.text;
+  });
+}
 
 }
 
 std::optional<bool> evaluateValueQuery(ValueView value, const QueryEnvironment& environment,
                                       const LookupVariable& lookup, const FindVariableRegistration& registration,
-                                      ValueDependencies& reads) {
-  const auto result = ValueQuery(environment, lookup, registration, reads.queryInputs).evaluate(value);
+                                      ValueDependencies& reads, const ComputeLength& length) {
+  const auto result = ValueQuery(environment, lookup, registration, reads.queryInputs, length).evaluate(value);
   if (result == Result::Unknown) return std::nullopt;
   return result == Result::True;
 }
@@ -261,12 +267,17 @@ bool stylePropertySet(const SharedValue& value, const VariableRegistration* regi
   if (!value) return false;
   if (!registration || !registration->initial) return true;
   if (value == registration->initial) return false;
-  const auto initial = trimValue(*registration->initial);
-  const auto actual = trimValue(*value);
-  if (!registration->compute) return !std::ranges::equal(actual, initial);
-  return !std::ranges::equal(actual, initial, [](const auto& a, const auto& b) {
-    return a.kind == b.kind && a.number == b.number && a.text == b.text;
-  });
+  if (registration->compute) return !sameComputed(value, registration->initial);
+  return !std::ranges::equal(trimValue(*value), trimValue(*registration->initial));
+}
+
+bool stylePropertyIs(const SharedValue& value, std::string_view expected, const VariableRegistration* registration,
+                     const ComputeLength& length, const LookupVariable& lookup) {
+  if (!registration || !registration->compute) return serializeValue(trimValue(*value)) == expected;
+  auto declared = tokenizeValue(expected);
+  if (!declared) return false;
+  const auto computed = registration->compute(std::make_shared<ValueTokens>(std::move(*declared)), length, lookup);
+  return computed && sameComputed(value, computed);
 }
 
 }
