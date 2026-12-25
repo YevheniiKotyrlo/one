@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <new>
 #include <string>
 #include <vector>
@@ -70,14 +71,36 @@ struct Page {
     document.attributes(node, change);
   }
   std::string_view label(Node node) const { return document.buttonLabel(*document.element(node)); }
+  // a sheet of one rule, for the elements that have the class
+  void style(std::string_view name) {
+    const Atom atom = document.atoms().intern(name);
+    auto sheet = std::make_unique<SheetChunk>();
+    sheet->blocks.push_back({});
+    sheet->code.push_back({SelectorOp::Class, atom, 0, 0, 0});
+    sheet->selectors.push_back({{0, 1}, {SelectorOp::Class, atom}, {0, 1, 0}, {}});
+    sheet->rules.push_back({});
+    const auto id = ++sheets;
+    document.addSheet(id, int32_t(id), std::move(sheet));
+  }
+  size_t rules(Node node) const {
+    std::vector<MatchedBlock> matched;
+    document.match(node, matched);
+    return matched.size();
+  }
+  uint32_t sheets = 0;
 };
 
 // what the page holds more after many changes than after the first
-size_t growth(Page& page, Node node, std::string_view name) {
-  page.set(node, name, text(0));
+template <typename Change>
+size_t growth(Change change) {
+  change(0);
   const size_t before = held;
-  for (int turn = 1; turn < kChanges; ++turn) page.set(node, name, text(turn));
+  for (int turn = 1; turn < kChanges; ++turn) change(turn);
   return held > before ? held - before : 0;
+}
+
+size_t growth(Page& page, Node node, std::string_view name) {
+  return growth([&](int turn) { page.set(node, name, text(turn)); });
 }
 
 void typedTextGoes() {
@@ -135,6 +158,42 @@ void keptStylesHoldTheirOwnTexts() {
   for (int turn = 0; turn < 3; ++turn) show(turn);
 }
 
+void namesGo() {
+  Page page;
+  const auto row = page.add("div");
+  const auto named = [&](auto name) { return growth([&, name](int turn) { name(text(turn)); }); };
+  check(named([&](const std::string& id) { page.document.identity(row, id, {}); }) < 4 * kLetters,
+        "a row holds its id, not each id it had");
+  check(named([&](const std::string& name) { page.document.identity(row, {}, name); }) < 4 * kLetters,
+        "a row holds its class, not each class it had");
+  check(named([&](const std::string& name) { page.document.identity(row, {}, "row " + name + " " + name); }) < 8 * kLetters,
+        "nor each name it had beside another");
+}
+
+void namesStayApart() {
+  Page page;
+  const auto id = [](int each) { return "row-" + std::to_string(each); };
+  std::vector<Node> rows;
+  for (int each = 0; each < kChanges; ++each)
+    page.document.identity(rows.emplace_back(page.add("div")), id(each), "row");
+  for (int each = 0; each < kChanges; each += 3) page.document.retire(rows[each]);
+  for (int each = 0; each < kChanges; ++each)
+    if (each % 3) check(page.document.element(rows[each])->id == page.document.atoms().intern(id(each)),
+                        "a row keeps its id while others go");
+
+  const auto one = page.add("div"), other = page.add("div");
+  page.document.identity(one, {}, "one both");
+  page.document.identity(other, {}, "other both");
+  page.style("one");
+  check(page.rules(one) == 1 && page.rules(other) == 0, "a rule finds the class an element had before it came");
+  page.document.identity(other, {}, "both");
+  page.style("new");
+  check(page.rules(other) == 0, "a rule finds no element by the number of a name that went");
+  page.document.identity(one, {}, {});
+  page.document.identity(other, {}, "new one");
+  check(page.rules(one) == 0 && page.rules(other) == 2, "a rule finds its class again after its last element lost it");
+}
+
 }  // namespace
 
 int main() {
@@ -142,5 +201,7 @@ int main() {
   drawnValuesGo();
   sameValueIsShared();
   keptStylesHoldTheirOwnTexts();
-  std::puts("attribute values: 4 checks passed");
+  namesGo();
+  namesStayApart();
+  std::puts("attribute values: 6 checks passed");
 }
