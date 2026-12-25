@@ -169,6 +169,7 @@ class CssHost : public DomTree {
   virtual void setNativeColorScheme(int, std::optional<bool>, bool) {}
   virtual void hitSlopChanged(int slot, const std::array<double, 4>& slop) = 0;
   virtual void textFieldMetricsChanged(int slot) = 0;
+  virtual void controlStyleChanged(int slot) = 0;
   virtual void overflowClipChanged(int slot, const peach_scene::OverflowClipStyle&) = 0;
   virtual void positionProjectionChanged() = 0;
   virtual void setZeroStacking(int slot, bool active, uint8_t reason) = 0;

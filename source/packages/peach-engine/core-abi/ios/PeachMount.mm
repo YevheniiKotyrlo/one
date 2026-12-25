@@ -2325,11 +2325,20 @@ static BOOL PeachContainerIsSafeAreaFree(id<PeachContainer> container) {
   peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::placement, false);
 }
 
-- (void)systemButton:(peach_node)node {
+// an input keeps its element when its type changes or the page draws it from now on
+- (void)dropControl:(peach_node)node {
   id<PeachContainer> container = PeachFindNodeObject(_containers, node);
-  // an input keeps its element when its type changes
-  if ([(id)container isKindOfClass:PeachTextarea.class] || [(id)container isKindOfClass:PeachSwiftUIClassIfLoaded()])
-    [self dropContainer:node];
+  if (![(id)container isKindOfClass:PeachTextarea.class] && ![(id)container isKindOfClass:PeachSwiftUIClassIfLoaded()])
+    return;
+  _controlChanges.erase(node);
+  [self dropContainer:node];
+  [_cssColoredControls removeObject:@(node)];
+  [_cssTextControls removeObject:@(node)];
+  peach_leaf_invalidate(_core, node);
+}
+
+- (void)systemButton:(peach_node)node {
+  [self dropControl:node];
   if (_systemButtons.try_emplace(node, nil).second) _cssControlsConfigured = YES;
 }
 

@@ -1049,6 +1049,21 @@ bool drawsOwnControl(const ComputedStyle* computed) {
   return appearance && appearance->value[0] == PEACH_ENUM_appearance_none;
 }
 
+bool sameEntry(const ComputedStyle& before, const ComputedStyle& after, StyleGroup group, uint32_t field) {
+  if (before.groups[size_t(group)] == after.groups[size_t(group)]) return true;
+  const auto* was = before.entry(group, field);
+  const auto* is = after.entry(group, field);
+  return was && is ? std::ranges::equal(was->value, is->value) : was == is;
+}
+
+// what the platform's control is configured with: its tint, and a textarea's line height
+bool sameControlStyle(const ComputedStyle& before, const ComputedStyle& after, const CssStyle& style,
+                      const Element& element) {
+  return sameEntry(before, after, StyleGroup::Paint, PEACH_FIELD_tintColor) &&
+      (sameEntry(before, after, StyleGroup::Inherited, PEACH_FIELD_lineHeight) ||
+       style.document.atoms().text(element.tag) != "textarea");
+}
+
 void deriveDomElement(CssHost& host, CssStyle& style, int slot) {
   const auto* element = style.document.element(styleNode(host, slot));
   if (!element || !element->html) return;
@@ -1403,7 +1418,10 @@ bool peach_core_impl::cssStyleRestyle(CssHost& host) {
         return;
       }
     }
-    if (drawsOwnControl(before) != drawsOwnControl(&after)) deriveDomElement(host, *style, node.slot);
+    const bool ownControlChanged = drawsOwnControl(before) != drawsOwnControl(&after);
+    if (ownControlChanged) deriveDomElement(host, *style, node.slot);
+    if (before && (ownControlChanged || !sameControlStyle(*before, after, *style, *element)))
+      host.controlStyleChanged(node.slot);
     const int beforeDisplay = displayOf(before), afterDisplay = displayOf(&after);
     const bool displayChanged = beforeDisplay != afterDisplay;
     const bool hasViewTransition = after.viewTransitionName && afterDisplay != PEACH_ENUM_display_none &&
