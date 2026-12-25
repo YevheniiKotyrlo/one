@@ -157,6 +157,25 @@ void askedAgain(const std::string& sheet) {
   check(std::isnan(page.width(hundred)), "a style() that asks for cqw once the container around it changes");
 }
 
+void linesMeasureLengths(const std::string& sheet) {
+  Page page(sheet, "div", "");
+  const auto large = page.below(page.root, "large"), scaled = page.below(page.root, "large scaled");
+  const struct { Node parent; const char* child; double width; const char* what; } cases[]{
+    {page.root, "large line", 25, "a line of a normal height"},
+    {large, "small doubled", 50, "a line of twice the parent's normal height"},
+    {scaled, "small doubled", 60, "a line of twice the parent's height, a number"},
+    {large, "lined", 25, "a font size of the parent's normal line"},
+    {page.root, "large lettered", 30, "a line of the height the element ends with"},
+  };
+  std::vector<Node> children;
+  for (const auto& each : cases) children.push_back(page.below(each.parent, each.child));
+  page.show();
+  for (size_t at = 0; at < children.size(); ++at) same(page.width(children[at]), cases[at].width, cases[at].what);
+  const auto* letters = page.style(children.back()).entry(StyleGroup::Inherited, PEACH_FIELD_letterSpacing);
+  same(letters ? letters->value[0] : NAN, 30, "letters a line apart, whichever comes first");
+  check(!page.style(children.front()).text().lineHeight, "a normal line height stays normal");
+}
+
 void otherLengthsToo(const std::string& sheet) {
   Page page(sheet, "div", "");
   const auto share = page.below(page.below(page.root, "large share"), "small");
@@ -238,6 +257,7 @@ int main(int, char** arguments) {
   const std::string sheet{std::istreambuf_iterator<char>(file), {}};
   lengthsAreInheritedInPixels(sheet);
   askedAgain(sheet);
+  linesMeasureLengths(sheet);
   otherLengthsToo(sheet);
   samplesMeasureAlike(sheet);
   loopsAreInvalid(sheet);
