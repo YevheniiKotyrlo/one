@@ -66,6 +66,7 @@ import { opCode } from '../web/op-code'
 import { polylineRecord } from '../web/polyline-record'
 import {
   clearControl,
+  clearDOMControl,
   configureDisclosure,
   configureInput,
   configureProgress,
@@ -315,7 +316,7 @@ export function createNativeCore() {
     configureButton,
     configureDisclosure,
     configurePresentation,
-    clearDOMControl: clearControl,
+    clearDOMControl,
     clearPresentation: clearControl,
     iframeContainer,
     queueNativeContainer,

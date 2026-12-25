@@ -32,13 +32,79 @@ extern "C" double peach_host_invoke(const char* name, const double*, int) {
 #include "../core/core.h"
 #include "../peach_core_mount.h"
 #include "../../native/core/style/style_entries.h"
+#include <algorithm>
 #include <string>
 #include <string_view>
+#include <vector>
+
+static void check(bool value, std::source_location location = std::source_location::current()) {
+  if (!value) { std::fprintf(stderr, "abi contract failed at line %u\n", location.line()); std::exit(1); }
+}
+
+// a restyle names each control whose tint or appearance it changed, and no other node
+static void controlStyles() {
+  using Texts = std::initializer_list<std::pair<std::string_view, std::string_view>>;
+  peach_core* core = nullptr;
+  check(peach_core_create(nullptr, &core) == PEACH_OK);
+  peach_device device{};
+  device.width = 320; device.height = 240; device.scale = 2;
+  peach_surface surface;
+  check(peach_surface_create(core, &device, &surface) == PEACH_OK);
+  peach_txn* txn;
+  std::string record;
+  const auto word = [&](uint32_t value) { record.append(reinterpret_cast<const char*>(&value), sizeof value); };
+  const auto text = [&](std::string_view value) { word(value.size()); record += value; };
+  const auto written = [&](peach_node node) {
+    check(peach_txn_css_element(txn, node, reinterpret_cast<const uint8_t*>(record.data()), record.size()) == PEACH_OK);
+    record.clear();
+  };
+  const auto styled = [&](Texts style) {
+    word(style.size());
+    for (const auto& [name, value] : style) { text(name); word(0); text(value); }
+  };
+  const auto element = [&](peach_node parent, std::string_view type, Texts style) {
+    peach_node node;
+    check(peach_txn_create(txn, PEACH_NODE_BOX, &node) == PEACH_OK);
+    if (parent) check(peach_txn_insert(txn, parent, node, PEACH_NODE_NONE) == PEACH_OK);
+    word(1 | 8 | 16);  // tag, attributes and inline declarations in the css element record
+    text(type.empty() ? "div" : "input");
+    word(type.empty() ? 0 : 1);
+    if (!type.empty()) { text("type"); text(type); }
+    styled(style);
+    written(node);
+    return node;
+  };
+  const auto restyled = [&](peach_node node, Texts style) {
+    check(peach_txn_begin(core, surface, &txn) == PEACH_OK);
+    word(16);
+    styled(style);
+    written(node);
+    check(peach_txn_commit(txn) == PEACH_OK);
+    std::vector<peach_node> named;
+    peach_event events[32];
+    for (size_t count; (count = peach_core_drain_events(core, events, 32));)
+      for (size_t index = 0; index < count; ++index)
+        if (events[index].type == PEACH_EVENT_CONTROL_STYLE) named.push_back(events[index].node);
+    std::ranges::sort(named);
+    return named;
+  };
+  check(peach_txn_begin(core, surface, &txn) == PEACH_OK);
+  const auto form = element(PEACH_NODE_NONE, {}, {{"accent-color", "teal"}});
+  check(peach_surface_set_root(core, surface, form) == PEACH_OK);
+  const auto box = element(form, "checkbox", {}), range = element(form, "range", {});
+  element(form, "checkbox", {{"accent-color", "gold"}});
+  element(form, {}, {});
+  check(peach_txn_commit(txn) == PEACH_OK);
+  std::vector<peach_node> both{box, range};
+  std::ranges::sort(both);
+  check(restyled(form, {{"accent-color", "teal"}, {"color", "gold"}}).empty());
+  check(restyled(form, {{"accent-color", "crimson"}}) == both);
+  check(restyled(box, {{"appearance", "none"}}) == std::vector<peach_node>{box});
+  check(restyled(form, {}) == both);
+  peach_core_destroy(core);
+}
 
 static void contract() {
-  const auto check = [](bool value, std::source_location location = std::source_location::current()) {
-    if (!value) { std::fprintf(stderr, "abi contract failed at line %u\n", location.line()); std::exit(1); }
-  };
   peach_core* core = nullptr;
   check(peach_core_create(nullptr, &core) == PEACH_OK);
   check(peach_core_extension("closure-v1") == 1);
@@ -323,6 +389,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && !std::strcmp(argv[1], "--gestures")) return peach_input_gesture_replay();
   if (argc != 1) return 2;
   contract();
+  controlStyles();
   std::printf("{\"native\":\"passed\"}\n");
 }
 #endif
