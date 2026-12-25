@@ -110,11 +110,9 @@ struct QueryContainer {
   bool vertical = false;
 };
 
-// the returned view is valid for the evaluation; absence differs from an empty value
 struct QueryStyle {
   const void* data = nullptr;
-  std::optional<std::string_view> (*property)(const void*, uint32_t) = nullptr;
-  std::string_view (*atomText)(const void*, uint32_t) = nullptr;
+  bool (*propertyIs)(const void*, uint32_t name, uint32_t value) = nullptr;
   bool (*propertySet)(const void*, uint32_t) = nullptr;
 };
 

@@ -1,0 +1,165 @@
+#include "../../source/packages/peach-engine/native/core/style/cascade/style_queries.h"
+#include "../../source/packages/peach-engine/native/core/style/gradient_style.h"
+#include "../../source/packages/peach-engine/native/core/style/peach_core_closure_fields.h"
+#include "../../source/packages/peach-engine/native/text/text_record.h"
+
+#include <unistd.h>
+
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+// no element of these pages has a blended background or a variable font
+std::optional<SkBlendMode> peach_style_store::backgroundBlendMode(std::string_view) { return std::nullopt; }
+std::optional<peach_style_store::BackgroundPositionComponent>
+peach_style_store::parseBackgroundPositionComponent(std::string_view) { return std::nullopt; }
+std::vector<peach_font_axis> peach_text::fontVariationAxes(std::string_view) { return {}; }
+
+namespace {
+
+using namespace peach::css;
+
+int failures = 0;
+
+void check(bool passed, const std::string& what) {
+  if (passed) return;
+  std::fprintf(stderr, "failed: %s\n", what.c_str());
+  ++failures;
+}
+
+void same(double actual, double expected, const std::string& what) {
+  check(std::abs(actual - expected) < 1e-6,
+        what + ": " + std::to_string(actual) + ", not " + std::to_string(expected));
+}
+
+struct Page {
+  StyleDocument document;
+  StyleQueries queries{document};
+  ValueResolver resolver;
+  StyleInputs inputs;
+  uint32_t slots = 0;
+  Node root;
+
+  Page(const std::string& sheet, std::string_view tag, std::string_view classes) {
+    inputs.zeroAdvance = [](std::string_view, double size, double, bool) { return std::optional(size * 0.6); };
+    check(document.addSheet(1, 0, std::span(reinterpret_cast<const uint8_t*>(sheet.data()), sheet.size())),
+          "the sheet loads");
+    document.flushSheets();
+    check(queries.synchronizeSheets(document.activeChunks()), "its @property rules are read");
+    root = add(classes, tag);
+  }
+
+  Node add(std::string_view classes, std::string_view tag = "div") {
+    const Node node{slots++, 1};
+    document.adopt(node, tag, true);
+    document.identity(node, {}, classes);
+    return node;
+  }
+  Node below(Node parent, std::string_view classes) {
+    std::vector<Node> children;
+    for (Slot slot = document.element(parent)->first; slot != noSlot; slot = document.elementAt(slot)->next)
+      children.push_back(document.elementAt(slot)->node);
+    const auto child = children.emplace_back(add(classes));
+    document.children(parent, children, false);
+    return child;
+  }
+  void show() { queries.restyle(resolver, {.root = root, .inputs = &inputs}); }
+  const ComputedStyle& style(Node node) { return *document.element(node)->computed; }
+  double width(Node node) {
+    const auto* entry = style(node).entry(StyleGroup::Box, PEACH_FIELD_width);
+    return entry ? entry->value[0] : NAN;
+  }
+  std::vector<double> pixels(Node node, std::string_view name) {
+    std::vector<double> lengths;
+    for (const auto& token : *queries.customValue(node, name))
+      if (token.kind == ValueTokenKind::Dimension && token.text == "px") lengths.push_back(token.number);
+    return lengths;
+  }
+};
+
+void lengthsAreInheritedInPixels(const std::string& sheet) {
+  const struct { const char* parent; const char* child; double width; const char* what; } cases[]{
+    {"large em", "small gap", 40, "a length in em"},
+    {"large", "small em gap", 20, "a length in em on the element that reads it"},
+    {"large sum", "small gap", 22, "a length in a calc()"},
+    {"large glyphs", "small gap", 24, "a length in ch"},
+    {"large tall lines", "small low gap", 60, "a length in lh"},
+    {"large lines", "small gap", 48, "a length in lh where the line height is normal"},
+    {"sized", "small gap", 40, "a length in em of a font sized by a variable"},
+    {"large em handed", "small plain", 40, "a variable that takes a length in em"},
+    {"large kept", "small plain", 60, "a variable that takes one no child inherits"},
+    {"large spaced", "small low plain", 40, "a length in lh of a line height that reads one in em"},
+    {"large em", "small declared", 7, "a style() that asks for em"},
+    {"large em", "small measured", 8, "a style() that asks for pixels"},
+  };
+  Page page(sheet, "div", "");
+  std::vector<Node> children;
+  for (const auto& each : cases) children.push_back(page.below(page.below(page.root, each.parent), each.child));
+  page.show();
+  for (size_t at = 0; at < children.size(); ++at) same(page.width(children[at]), cases[at].width, cases[at].what);
+
+  const auto sizes = page.below(page.root, "large em"), reader = page.below(sizes, "small gap");
+  page.show();
+  page.document.identity(sizes, {}, "small em");
+  page.show();
+  same(page.width(reader), 20, "a length in em once the font it is measured by changes");
+  check(serializeValue(*page.queries.customValue(reader, "--gap")) == "20px", "a length is read back in pixels");
+}
+
+void otherLengthsToo(const std::string& sheet) {
+  Page page(sheet, "div", "");
+  const auto share = page.below(page.below(page.root, "large share"), "small");
+  const auto list = page.below(page.below(page.root, "large list"), "small");
+  const auto outer = page.below(page.root, "frame"), half = page.below(outer, "half");
+  const auto inner = page.below(half, "frame"), reader = page.below(inner, "gap");
+  page.show();
+  check(page.pixels(share, "--inset") == std::vector<double>{20}, "a length beside a percentage is in pixels");
+  check(page.pixels(list, "--gaps") == std::vector<double>{20, 40}, "each length of a list is in pixels");
+  page.queries.contentBox(outer, QuerySize{200, 100});
+  page.queries.contentBox(inner, QuerySize{40, 100});
+  page.show();
+  same(page.width(reader), 100, "a length in cqw is of the container it was set in");
+
+  Page html(sheet, "html", "large root");
+  const auto below = html.below(html.root, "small gap");
+  html.show();
+  same(html.width(below), 40, "a length in rem on the root");
+}
+
+void loopsAreInvalid(const std::string& sheet) {
+  Page page(sheet, "div", "");
+  const auto loop = page.below(page.root, "loop"), chase = page.below(page.root, "chase");
+  const auto reader = page.below(chase, "gap");
+  page.show();
+  same(page.style(loop).text().fontSize, 16, "a font size that reads a length in its own em is inherited");
+  same(page.width(loop), 5, "a length in em of the font size that reads it is the registered first value");
+  same(page.style(chase).text().fontSize, 16, "a font size is inherited when another length asks for it first");
+  same(page.width(reader), 48, "a length outside the loop is in em of the inherited size");
+
+  Page html(sheet, "html", "rooted");
+  // each new size of the root styles the page again, so a loop nobody finds has no end
+  std::signal(SIGALRM, [](int) {
+    constexpr char said[] = "failed: a page whose root font size reads a length in rem is never styled\n";
+    if (write(STDERR_FILENO, said, sizeof said - 1)) _exit(1);
+  });
+  alarm(10);
+  html.show();
+  alarm(0);
+  same(html.style(html.root).text().fontSize, 16, "a root font size that reads a length in rem is the first one");
+}
+
+}  // namespace
+
+int main(int, char** arguments) {
+  std::ifstream file(std::string(arguments[1]) + "/lengths.sheet", std::ios::binary);
+  const std::string sheet{std::istreambuf_iterator<char>(file), {}};
+  lengthsAreInheritedInPixels(sheet);
+  otherLengthsToo(sheet);
+  loopsAreInvalid(sheet);
+  if (failures) return 1;
+  std::puts("registered lengths: each is in pixels where it is set, and inherited so");
+}

@@ -1,4 +1,5 @@
 #include "style_queries.h"
+#include "value_properties.h"
 #include "value_registrations.h"
 #include "../peach_core_closure_fields.h"
 
@@ -74,15 +75,12 @@ StyleQueries::StyleQueries(StyleDocument& document)
       [](const void* data, uint32_t name) {
         return static_cast<const StyleQueries*>(data)->registrations_.inherits(name);
       },
-      [](const void* data, QueryElement element, uint32_t name) -> std::optional<std::string_view> {
+      [](const void* data, QueryElement element, uint32_t name, uint32_t value) {
         const auto& css = *static_cast<const StyleQueries*>(data);
-        const auto actual = css.customValue(element, css.document_.atoms().text(name));
-        if (!actual) return std::nullopt;
-        css.propertyText_ = serializeValue(trimValue(*actual));
-        return css.propertyText_;
-      },
-      [](const void* data, uint32_t name) {
-        return static_cast<const StyleQueries*>(data)->document_.atoms().text(name);
+        const auto property = css.document_.atoms().text(name);
+        const auto actual = css.customValue(element, property);
+        return actual && stylePropertyIs(actual, css.document_.atoms().text(value), css.registration(property),
+            [&css, element](const ValueToken& length, const LookupVariable&) { return css.pixels(element, length); });
       },
       [](const void* data, QueryElement element, uint32_t name) {
         const auto& css = *static_cast<const StyleQueries*>(data);
@@ -929,7 +927,10 @@ std::optional<Color> StyleQueries::resolveChildColor(Node node, ValueView value)
     return property && !property->inherits ? property->initial : customValue(node, name);
   };
   ValueDependencies reads;
-  const auto tokens = substituteValue(value, lookup, {}, environment, find, reads);
+  const ComputeLength length = [this, node](const ValueToken& token, const LookupVariable&) {
+    return pixels(key(node), token);
+  };
+  const auto tokens = substituteValue(value, lookup, {}, environment, find, reads, length);
   if (!tokens) return {};
   Color current{0, 0, 0, 1};
   if (const auto* color = parent->entry(StyleGroup::Inherited, PEACH_FIELD_color))
@@ -952,6 +953,25 @@ SharedValue StyleQueries::customValueInPass(Slot startSlot, std::string_view nam
     slot = variableScope(own->parent);
   }
   return property ? property->initial : nullptr;
+}
+
+std::optional<double> StyleQueries::pixels(QueryElement element, const ValueToken& length) const {
+  const auto* own = document_.element(asNode(element));
+  if (!own || !own->computed) return {};
+  const auto& style = *own->computed;
+  const auto& text = style.text();
+  const auto& environment = queries_.environment();
+  LengthContext lengths;
+  lengths.fontSize = text.fontSize;
+  lengths.lineHeight = text.lineHeight.value_or(text.fontSize * 1.2);
+  lengths.rootFontSize = style.rootFontSize;
+  lengths.rootLineHeight = style.rootLineHeight;
+  if (environment.viewport) {
+    lengths.viewportWidth = environment.viewport->width;
+    lengths.viewportHeight = environment.viewport->height;
+  }
+  uint32_t reads = 0;
+  return pointValue(ValueView(&length, 1), lengths, reads);
 }
 
 SharedValue StyleQueries::customValue(QueryElement element, std::string_view name) const {

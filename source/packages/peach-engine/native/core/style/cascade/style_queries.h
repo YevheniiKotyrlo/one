@@ -141,6 +141,7 @@ class StyleQueries {
   };
 
   SharedValue customValue(QueryElement, std::string_view) const;
+  std::optional<double> pixels(QueryElement, const ValueToken& length) const;
   QueryElement parent(QueryElement) const;
   bool hasOverride(QueryElement, std::string_view) const;
 
@@ -153,7 +154,6 @@ class StyleQueries {
   uint64_t animationRevision_ = 0;
   uint64_t environmentRevision_ = 0;
   uint64_t registrationRevision_ = 0;
-  mutable std::string propertyText_;
   uint64_t mediaRevision_ = 1;
   uint64_t scopePass_ = 0;
   uint64_t variableRevision_ = 0;

@@ -17,8 +17,7 @@ struct QueryTree {
   QueryElement (*parent)(const void*, QueryElement);
   bool (*hasLocalProperty)(const void*, QueryElement, uint32_t);
   bool (*propertyInherits)(const void*, uint32_t);
-  std::optional<std::string_view> (*property)(const void*, QueryElement, uint32_t);
-  std::string_view (*atomText)(const void*, uint32_t);
+  bool (*propertyIs)(const void*, QueryElement, uint32_t name, uint32_t value);
   bool (*propertySet)(const void*, QueryElement, uint32_t);
 };
 

@@ -122,13 +122,9 @@ bool ReactiveQueries::testContainer(QueryElement element, const Condition& condi
   struct Scope { const QueryTree& tree; QueryElement element; } scope{tree_, element};
   const QueryStyle style{
     &scope,
-    [](const void* data, uint32_t name) {
+    [](const void* data, uint32_t name, uint32_t value) {
       const auto& scope = *static_cast<const Scope*>(data);
-      return scope.tree.property(scope.tree.data, scope.element, name);
-    },
-    [](const void* data, uint32_t name) {
-      const auto& scope = *static_cast<const Scope*>(data);
-      return scope.tree.atomText(scope.tree.data, name);
+      return scope.tree.propertyIs(scope.tree.data, scope.element, name, value);
     },
     [](const void* data, uint32_t name) {
       const auto& scope = *static_cast<const Scope*>(data);

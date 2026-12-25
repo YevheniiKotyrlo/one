@@ -44,8 +44,9 @@ class ValueSubstitution {
  public:
   ValueSubstitution(const LookupVariable& lookup, const ValueFunctions& functions,
                const QueryEnvironment& environment, const FindVariableRegistration& registration,
-               ValueDependencies& reads)
-      : lookup_(lookup), functions_(functions), environment_(environment), registration_(registration), reads_(reads) {}
+               ValueDependencies& reads, const ComputeLength& length)
+      : lookup_(lookup), functions_(functions), environment_(environment), registration_(registration), reads_(reads),
+        length_(length) {}
 
   std::optional<ValueTokens> resolve(ValueView source, unsigned depth = 0) {
     if (depth > 64 || source.size() > maxSubstitutedTokens) return {};
@@ -136,7 +137,7 @@ class ValueSubstitution {
       reads_.readVariable(name);
       return lookup_(name);
     };
-    return evaluateValueQuery(test, environment_, read, registration_, reads_).value_or(false);
+    return evaluateValueQuery(test, environment_, read, registration_, reads_, length_).value_or(false);
   }
 
   const LookupVariable& lookup_;
@@ -144,15 +145,16 @@ class ValueSubstitution {
   const QueryEnvironment& environment_;
   const FindVariableRegistration& registration_;
   ValueDependencies& reads_;
+  const ComputeLength& length_;
 };
 
 class VariableResolver {
  public:
   VariableResolver(const Variables* parent, const VariableDeclarations& authored,
                    const FindVariableRegistration& find, const ValueFunctions& functions,
-                   const QueryEnvironment& environment, ValueDependencies& reads)
+                   const QueryEnvironment& environment, ValueDependencies& reads, const ComputeLength& length)
       : parent_(parent), authored_(authored), find_(find), functions_(functions),
-        environment_(environment), reads_(reads) {}
+        environment_(environment), reads_(reads), length_(length) {}
 
   SharedValue resolve(std::string_view name) {
     const auto* registration = find_ ? find_(name) : nullptr;
@@ -179,8 +181,7 @@ class VariableResolver {
       std::optional<ValueTokens> substituted;
       const bool changed = hasValueSubstitution(value);
       if (changed) {
-        LookupVariable lookup = [this](std::string_view key) { return resolve(key); };
-        substituted = substituteValue(value, lookup, functions_, environment_, find_, reads_);
+        substituted = substituteValue(value, lookup_, functions_, environment_, find_, reads_, length_);
         value = substituted ? ValueView(*substituted) : ValueView{};
       }
       const bool revert = keyword(value, "revert");
@@ -208,7 +209,9 @@ class VariableResolver {
     if (!found) result = inherited(name, registration);
     if (cyclic_.contains(name)) result.reset();
     if (registration && registration->compute) {
-      if (result) result = registration->compute(std::move(result));
+      if (result) result = registration->compute(std::move(result), length_, lookup_);
+      // its length may read the font, and the font's size may read it
+      if (cyclic_.contains(name)) result.reset();
       if (!result) {
         if (registration->inherits) reads_.readVariable(name);
         result = inherited(name, registration);
@@ -237,6 +240,8 @@ class VariableResolver {
   const ValueFunctions& functions_;
   const QueryEnvironment& environment_;
   ValueDependencies& reads_;
+  const ComputeLength& length_;
+  const LookupVariable lookup_ = [this](std::string_view name) { return resolve(name); };
   std::map<std::string_view, std::pair<SharedValue, bool>, std::less<>> resolved_;
   std::vector<std::string_view> resolving_;
   std::set<std::string_view> cyclic_;
@@ -289,8 +294,9 @@ bool validCustomValue(ValueView value) {
 
 std::optional<ValueTokens> substituteValue(ValueView value, const LookupVariable& lookup,
                                            const ValueFunctions& functions, const QueryEnvironment& environment,
-                                           const FindVariableRegistration& registration, ValueDependencies& reads) {
-  return ValueSubstitution(lookup, functions, environment, registration, reads).resolve(value);
+                                           const FindVariableRegistration& registration, ValueDependencies& reads,
+                                           const ComputeLength& length) {
+  return ValueSubstitution(lookup, functions, environment, registration, reads, length).resolve(value);
 }
 
 std::optional<SharedValue> Variables::inheritedValue(std::string_view name) const {
@@ -318,11 +324,11 @@ std::shared_ptr<const Variables> computeVariables(
     const std::shared_ptr<const Variables>& parent, const VariableDeclarations& authored,
     const FindVariableRegistration& find, const ValueFunctions& functions,
     const QueryEnvironment& environment, ValueDependencies& reads,
-    std::vector<std::string>* names) {
+    std::vector<std::string>* names, const ComputeLength& length) {
   if (authored.empty() && parent && parent->local_.empty()) return parent;
   auto result = std::make_shared<Variables>();
   if (parent) result->inherited_ = parent->inherited_;
-  VariableResolver resolver(parent.get(), authored, find, functions, environment, reads);
+  VariableResolver resolver(parent.get(), authored, find, functions, environment, reads, length);
   Variables::Values overrides;
   for (auto it = authored.begin(); it != authored.end();) {
     const auto name = it->first;
