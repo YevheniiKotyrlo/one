@@ -384,6 +384,11 @@ peach_status answer(peach_core* core, peach_surface surface, State& state, Peach
                                             options.data(), options.size());
     }
     case Op::unobserveIntersection: return peach_core_unobserve_intersection(core, args.number(0));
+    case Op::sliderThumb: {
+      double values[PEACH_SLIDER_THUMB_VALUES];
+      result = peach_node_slider_thumb(core, args.handle(0), values) ? numbers(values) : Value::null();
+      return PEACH_OK;
+    }
     case Op::readIntersection: {
       double values[kIntersectionValues];
       result = peachIntersectionValues(core, args.number(0), values) ? numbers(values) : Value::null();
