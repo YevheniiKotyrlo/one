@@ -712,6 +712,8 @@ static inline BOOL PeachHasDictNode(NSDictionary<NSNumber*, id>* dict, peach_nod
   std::unordered_set<peach_node> _gestureNodeSet;
   std::unordered_set<peach_node> _dirtyGestureNodes;
   std::unordered_set<peach_node> _attachments;
+  // the attachments with one native part, which stays in its node's frame
+  std::unordered_set<peach_node> _framedAttachments;
   std::unordered_set<peach_node> _retainedAttachments;
   NSMutableDictionary<NSNumber*, PeachContextMenu*>* _contextMenuInteractions;
   // zoom sources with no view of their own, keyed by the child node whose view they mark
@@ -992,6 +994,15 @@ static inline BOOL PeachHasDictNode(NSDictionary<NSNumber*, id>* dict, peach_nod
 - (void)attachNode:(peach_node)node {
   if (_attachments.insert(node).second)
     peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::attachment, true);
+  if (_framedAttachments.erase(node))
+    peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::framed, false);
+}
+- (void)attachFramedNode:(peach_node)node {
+  // the node's other parts can draw anywhere
+  if (_attachments.contains(node)) return;
+  [self attachNode:node];
+  _framedAttachments.insert(node);
+  peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::framed, true);
 }
 - (void)scrollInsetAdjustment:(peach_node)node behavior:(UIScrollViewContentInsetAdjustmentBehavior)behavior
                           tag:(NSInteger)tag options:(NSDictionary*)options {
@@ -1530,7 +1541,7 @@ static bool PeachScrollCanPrepareListRow(PeachScrollView* scroll, CGRect extent,
   if ([props[@"animating"] boolValue]) [indicator startAnimating];
   else [indicator stopAnimating];
   peach_leaf_invalidate(_core, node);
-  [self attachNode:node];
+  [self attachFramedNode:node];
   _dirtyAttachments.insert(node);
 }
 
@@ -2242,7 +2253,8 @@ static BOOL PeachContainerIsSafeAreaFree(id<PeachContainer> container) {
   if ([container isKindOfClass:PeachNavigation.class] &&
       static_cast<PeachNavigation*>(container).hasUnappliedPush)
     _hasUnappliedPush = YES;
-  [self attachNode:node];
+  if ([container respondsToSelector:@selector(staysInFrame)] && container.staysInFrame) [self attachFramedNode:node];
+  else [self attachNode:node];
   if (!existed || !textControl || measuredChanged || !_mounted[node].view)
     _dirtyAttachments.insert(node);
 }
@@ -2287,7 +2299,7 @@ static BOOL PeachContainerIsSafeAreaFree(id<PeachContainer> container) {
        hidesLabel:hidesLabel disabled:disabled hint:hint tint:nil];
   if (!_measurers[@(node)]) _measurers[@(node)] = [[PEACH_SWIFTUI_CLASS(PeachLeafMeasure, @"PeachOneControls.PeachLeafMeasure") alloc] initWithView:control];
   peach_leaf_invalidate(_core, node);
-  [self attachNode:node];
+  [self attachFramedNode:node];
   _dirtyAttachments.insert(node);
 }
 
@@ -3966,7 +3978,11 @@ static UIImageView* PeachTransitionSnapshot(CALayer* layer, CGRect frame, CGFloa
     _imageZoomNode = 0;
   }
   const BOOL attachment = _attachments.contains(node);
-  BOOL retainsAttachment = NO;
+  const int slot = peach_core_impl::slotOf(_core, node);
+  const BOOL lives = slot >= 0 && peach_core_impl::live(_core, slot);
+  // a control that stays in its frame waits off the screen for its row
+  const BOOL waits = lives && _framedAttachments.contains(node);
+  BOOL retainsAttachment = waits;
   BOOL owned = NO;
   if (auto* owners = PeachFindNodeObject(_placementOwners, node)) {
     if (view) {
@@ -4018,7 +4034,7 @@ static UIImageView* PeachTransitionSnapshot(CALayer* layer, CGRect frame, CGFloa
 #if !PEACH_PLAIN_IOS
   [_inputs forget:node];
 #endif
-  if (attachment) {
+  if (attachment && !waits) {
     NSNumber* key = @(node);
     [_controls[key] removeFromSuperview];
     [_controls removeObjectForKey:key];
@@ -4040,10 +4056,8 @@ static UIImageView* PeachTransitionSnapshot(CALayer* layer, CGRect frame, CGFloa
     id<PeachContainer> container = PeachFindNodeObject(_containers, node);
     PeachContextMenu* contextMenu = _contextMenuInteractions[key];
     const BOOL canUnmount = [container respondsToSelector:@selector(unmount)];
-    if (safeArea || canUnmount || contextMenu || _portalNames.contains(node) || [_gpu holdsNode:node]) {
-      const int slot = peach_core_impl::slotOf(_core, node);
-      retainsAttachment = slot >= 0 && peach_core_impl::live(_core, slot);
-    }
+    if (safeArea || canUnmount || contextMenu || _portalNames.contains(node) || [_gpu holdsNode:node])
+      retainsAttachment = lives;
     if (!retainsAttachment) {
       _portalNames.erase(node);
       [_zoomInteractions[key] setContent:nil];
@@ -4083,6 +4097,8 @@ static UIImageView* PeachTransitionSnapshot(CALayer* layer, CGRect frame, CGFloa
   } else {
     [_gpu removeNode:node];
     _retainedAttachments.erase(node);
+    if (_framedAttachments.erase(node))
+      peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::framed, false);
     if (_attachments.erase(node))
       peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::attachment, false);
     peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::capture, false);
