@@ -6,6 +6,7 @@ Run `tests/registered-lengths/run.sh` with Bun and a C++20 compiler (`c++`, or t
 
 - a length in `em`, `ch`, `lh`, `rem` or a container's unit is in pixels for the elements below the one that sets it, whatever their own font or container is, and so is a variable that takes it;
 - a length whose `em` waits on the `font-size` that reads it is invalid, as is one in `rem` on the root, and that `font-size` is the inherited one;
-- `style()` compares what both values compute to.
+- `style()` compares what both values compute to;
+- `lh` is the line height of the element, or of its parent in a `font-size` and a `line-height`, and that of its font where the line height is `normal`.
 
 It draws nothing. Open a page on a phone for that.

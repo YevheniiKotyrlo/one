@@ -110,6 +110,25 @@ void lengthsAreInheritedInPixels(const std::string& sheet) {
   check(serializeValue(*page.queries.customValue(reader, "--gap")) == "20px", "a length is read back in pixels");
 }
 
+void linesMeasureLengths(const std::string& sheet) {
+  Page page(sheet, "div", "");
+  const auto large = page.below(page.root, "large"), scaled = page.below(page.root, "large scaled");
+  const struct { Node parent; const char* child; double width; const char* what; } cases[]{
+    {page.root, "large line", 24, "a line of a normal height"},
+    {large, "small doubled", 48, "a line of twice the parent's normal height"},
+    {scaled, "small doubled", 60, "a line of twice the parent's height, a number"},
+    {large, "lined", 24, "a font size of the parent's normal line"},
+    {page.root, "large lettered", 30, "a line of the height the element ends with"},
+  };
+  std::vector<Node> children;
+  for (const auto& each : cases) children.push_back(page.below(each.parent, each.child));
+  page.show();
+  for (size_t at = 0; at < children.size(); ++at) same(page.width(children[at]), cases[at].width, cases[at].what);
+  const auto* letters = page.style(children.back()).entry(StyleGroup::Inherited, PEACH_FIELD_letterSpacing);
+  same(letters ? letters->value[0] : NAN, 30, "letters a line apart, whichever comes first");
+  check(!page.style(children.front()).text().lineHeight, "a normal line height stays normal");
+}
+
 void otherLengthsToo(const std::string& sheet) {
   Page page(sheet, "div", "");
   const auto share = page.below(page.below(page.root, "large share"), "small");
@@ -158,6 +177,7 @@ int main(int, char** arguments) {
   std::ifstream file(std::string(arguments[1]) + "/lengths.sheet", std::ios::binary);
   const std::string sheet{std::istreambuf_iterator<char>(file), {}};
   lengthsAreInheritedInPixels(sheet);
+  linesMeasureLengths(sheet);
   otherLengthsToo(sheet);
   loopsAreInvalid(sheet);
   if (failures) return 1;
