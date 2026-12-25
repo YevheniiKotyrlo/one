@@ -10,7 +10,8 @@ struct peach_core;
 struct peach_rect;
 namespace peach_core_impl {
 struct LayerStream;
-enum class LayerPlatformFact : uint8_t { attachment = 1, input = 2, placement = 4, capture = 8 };
+// framed: the node's attachment draws in the node's frame alone
+enum class LayerPlatformFact : uint8_t { attachment = 1, input = 2, placement = 4, capture = 8, framed = 16 };
 void layersSetPlatformFact(peach_core*, peach_node, LayerPlatformFact, bool present);
 void layersSetPlatformAttachments(peach_core*, std::span<const peach_node>);
 bool layersHavePlatformAttachments(peach_core*);
