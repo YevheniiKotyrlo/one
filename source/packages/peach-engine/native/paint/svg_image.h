@@ -25,6 +25,12 @@ struct SvgImage {
         return SkSize::Make(width, height);
     }
 
+    // at its own size, drawn once something shows it
+    sk_sp<SkImage> image() {
+        return SkImages::DeferredFromPicture(picture(size()), size().toRound(), nullptr, nullptr,
+            SkImages::BitDepth::kU8, SkColorSpace::MakeSRGB());
+    }
+
     sk_sp<SkImage> raster(SkSize viewport, double scale) {
         constexpr double maxPixels = 4096;
         if (viewport.isEmpty() || !std::isfinite(viewport.width() + viewport.height())) return {};
