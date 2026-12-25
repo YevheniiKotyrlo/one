@@ -202,8 +202,31 @@ constexpr std::array safeAreaEventFields{
     "insetTop", "insetRight", "insetBottom", "insetLeft",
     "frameX", "frameY", "frameWidth", "frameHeight"};
 
-// the pictures of about a screen of rows, for a list that turns back
-constexpr size_t kUnshownPictures = 16 << 20;
+// the encoded pictures of about a screen of rows, for a list that turns back
+constexpr size_t kUnshownPictures = 4 << 20;
+
+// a java array's bytes for as long as anything reads them, on any thread. art copies no large array for this
+struct ArrayBytes {
+  JavaVM* vm = nullptr;
+  jbyteArray array;
+  jbyte* bytes;
+
+  ArrayBytes(JNIEnv* env, jbyteArray source)
+      : array(static_cast<jbyteArray>(env->NewGlobalRef(source))), bytes(env->GetByteArrayElements(array, nullptr)) {
+    env->GetJavaVM(&vm);
+  }
+  ArrayBytes(const ArrayBytes&) = delete;
+  ArrayBytes& operator=(const ArrayBytes&) = delete;
+
+  ~ArrayBytes() {
+    JNIEnv* thread = nullptr;
+    const auto state = vm->GetEnv(reinterpret_cast<void**>(&thread), JNI_VERSION_1_6);
+    if (state != JNI_OK && vm->AttachCurrentThread(&thread, nullptr) != JNI_OK) return;
+    if (bytes) thread->ReleaseByteArrayElements(array, bytes, JNI_ABORT);
+    thread->DeleteGlobalRef(array);
+    if (state == JNI_EDETACHED) vm->DetachCurrentThread();
+  }
+};
 
 struct SafeArea {
   std::array<double, safeAreaFields.size()> metrics{};
@@ -4117,20 +4140,19 @@ extern "C" JNIEXPORT jboolean JNICALL Java_dev_peach_core_PeachActivity_imageRea
       reinterpret_cast<std::shared_ptr<peach_paint::SvgImage>*>(svg));
   if (!env->IsSameObject(runtime.activity, activity)) return JNI_FALSE;
   const auto resource = static_cast<peach_resource>(image);
+  const auto file = encoded ? std::make_shared<const ArrayBytes>(env, encoded) : nullptr;
+  if (file && !file->bytes) return JNI_FALSE;
   if (auto* loading = peach_core_impl::resourceOf(runtime.core, resource);
       loading && loading->state == peach_core_impl::Resource::loading) {
     loading->bytes = static_cast<size_t>(held);
+    loading->encoded = file;
     if (parsed) loading->svg = *parsed;
     if (picture) loading->hostImage.reset(env->NewGlobalRef(picture),
         [](jobject reference) { runtime.env->DeleteGlobalRef(reference); });
   }
-  if (encoded) {
-    const auto size = env->GetArrayLength(encoded);
-    const auto bytes = env->GetByteArrayElements(encoded, nullptr);
-    if (!bytes) return JNI_FALSE;
+  if (file) {
     const auto status = peach_core_resource_ready(runtime.core, resource,
-        reinterpret_cast<const uint8_t*>(bytes), size);
-    env->ReleaseByteArrayElements(encoded, bytes, JNI_ABORT);
+        reinterpret_cast<const uint8_t*>(file->bytes), env->GetArrayLength(encoded));
     if (status != PEACH_E_INVALID) return status == PEACH_OK;
   }
   return peach_core_resource_size(runtime.core, resource, width, height, 0) == PEACH_OK;

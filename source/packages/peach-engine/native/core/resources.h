@@ -31,6 +31,8 @@ struct Resource {
   bool animated = false;
   std::shared_ptr<peach_paint::SvgImage> svg;
   std::shared_ptr<const void> hostImage;
+  // keeps the encoded bytes a host answers a load with, so that the painter need not copy them
+  std::shared_ptr<const void> encoded;
 };
 
 struct ImageDraw {

@@ -888,6 +888,8 @@ public final class PeachMount {
   private boolean partialPublish, needsFullPublish;
   // a transform of this publish draws an element larger than any before it did
   private boolean picturesZoomed;
+  // how many elements their own transform draws larger
+  private int zoomedNodes;
   private final long[] publishedState = new long[8];
   private Context darkContext, lightContext;
   private boolean publishedStateValid;
@@ -2583,6 +2585,7 @@ public final class PeachMount {
   private void unmount(Node node) {
     View view = node.view;
     if (view == activeSwipeRow) activeSwipeRow = null;
+    if (node.zoom != 1) zoomedNodes--;
     if (view instanceof PeachStack) ((PeachStack) view).remove();
     if (view instanceof PeachBottomSheet) ((PeachBottomSheet) view).close();
     if (view instanceof PeachDOMPresentation) ((PeachDOMPresentation) view).close();
@@ -3024,7 +3027,9 @@ public final class PeachMount {
     float zoom = translationOnly ? 1 : zoomStep(Math.max(
         Math.hypot(values[Matrix.MSCALE_X], values[Matrix.MSKEW_Y]),
         Math.hypot(values[Matrix.MSKEW_X], values[Matrix.MSCALE_Y])));
+    if (zoom == node.zoom) return;
     picturesZoomed |= zoom > node.zoom;
+    zoomedNodes += (zoom != 1 ? 1 : 0) - (node.zoom != 1 ? 1 : 0);
     node.zoom = zoom;
   }
 
@@ -3045,6 +3050,7 @@ public final class PeachMount {
 
   private float zoom(Node node) {
     float zoom = 1;
+    if (zoomedNodes == 0) return zoom;
     for (Node at = node; at != null; at = nodes.get(at.parentHandle)) zoom *= at.zoom;
     return zoom;
   }

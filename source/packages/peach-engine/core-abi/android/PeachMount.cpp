@@ -547,17 +547,6 @@ bool drawInto(JNIEnv* env, jobject bitmap, Draw&& draw) {
   return wrapped;
 }
 
-// the address names the mask an svg is loaded for, so one loaded to be drawn goes without
-std::shared_ptr<peach_paint::SvgImage> parseSvg(JNIEnv* env, jbyteArray encoded, jbyteArray address) {
-  const auto bytes = env->GetByteArrayElements(encoded, nullptr);
-  if (!bytes) return {};
-  const auto letters = address ? env->GetByteArrayElements(address, nullptr) : nullptr;
-  auto svg = peach_core_impl::decodeSvg(reinterpret_cast<const uint8_t*>(bytes), env->GetArrayLength(encoded),
-      letters ? std::string_view(reinterpret_cast<const char*>(letters), env->GetArrayLength(address)) : "");
-  if (letters) env->ReleaseByteArrayElements(address, letters, JNI_ABORT);
-  env->ReleaseByteArrayElements(encoded, bytes, JNI_ABORT);
-  return svg;
-}
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_dev_peach_core_PeachVector_revision(JNIEnv*, jclass, jlong handle, jlong node) {
@@ -597,10 +586,17 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_peach_core_PeachVector_raster(
   return drawn ? static_cast<jlong>(revision) : previous;
 }
 
-// an svg parsed off the main thread, until imageReady gives it to its resource
+// an svg parsed off the main thread, until imageReady gives it to its resource. the address names the mask one is
+// loaded for, so one loaded to be drawn goes without
 extern "C" JNIEXPORT jlong JNICALL Java_dev_peach_core_PeachVector_decodeSvg(
     JNIEnv* env, jclass, jbyteArray encoded, jbyteArray address) {
-  auto svg = parseSvg(env, encoded, address);
+  const auto bytes = env->GetByteArrayElements(encoded, nullptr);
+  if (!bytes) return 0;
+  const auto letters = address ? env->GetByteArrayElements(address, nullptr) : nullptr;
+  auto svg = peach_core_impl::decodeSvg(reinterpret_cast<const uint8_t*>(bytes), env->GetArrayLength(encoded),
+      letters ? std::string_view(reinterpret_cast<const char*>(letters), env->GetArrayLength(address)) : "");
+  if (letters) env->ReleaseByteArrayElements(address, letters, JNI_ABORT);
+  env->ReleaseByteArrayElements(encoded, bytes, JNI_ABORT);
   return svg ? reinterpret_cast<jlong>(new std::shared_ptr(std::move(svg))) : 0;
 }
 
@@ -617,9 +613,9 @@ extern "C" JNIEXPORT jintArray JNICALL Java_dev_peach_core_PeachVector_svgSize(J
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_peach_core_PeachVector_drawSvg(
-    JNIEnv* env, jclass, jbyteArray encoded, jfloat width, jfloat height, jobject bitmap) {
-  const auto svg = parseSvg(env, encoded, nullptr);
-  const auto picture = svg ? svg->picture(SkSize::Make(width, height)) : nullptr;
+    JNIEnv* env, jclass, jlong svg, jfloat width, jfloat height, jobject bitmap) {
+  const auto picture =
+      (*reinterpret_cast<std::shared_ptr<peach_paint::SvgImage>*>(svg))->picture(SkSize::Make(width, height));
   return picture && drawInto(env, bitmap, [&](SkCanvas* canvas, float pixelWidth, float pixelHeight) {
     canvas->scale(pixelWidth / width, pixelHeight / height);
     canvas->drawPicture(picture);

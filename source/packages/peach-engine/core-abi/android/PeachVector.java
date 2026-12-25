@@ -57,8 +57,8 @@ final class PeachVector extends View {
   static native long decodeSvg(byte[] encoded, byte[] address);
   static native void releaseSvg(long svg);
   static native int[] svgSize(long svg);
-  // over the whole bitmap, laid out in an area of this many css pixels. it reads its own parse, so any thread can
-  static native boolean drawSvg(byte[] encoded, float width, float height, Bitmap bitmap);
+  // over the whole bitmap, laid out in an area of this many css pixels
+  static native boolean drawSvg(long svg, float width, float height, Bitmap bitmap);
 
   void update(long core, long node, int width, int height, float scale) {
     if (width <= 0 || height <= 0 || (long) width * height > 16 * 1024 * 1024) {
