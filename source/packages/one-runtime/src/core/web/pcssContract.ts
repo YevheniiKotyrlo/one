@@ -85,6 +85,7 @@ export const enum GeneratedPseudo {
   Placeholder,
   Selection,
   FirstLetter,
+  SliderThumb,
 }
 
 export const PCSS_MAGIC = 0x53534350

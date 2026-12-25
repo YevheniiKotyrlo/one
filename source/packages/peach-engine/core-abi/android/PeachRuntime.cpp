@@ -1609,6 +1609,13 @@ JSValueRef Runtime::call(size_t count, const JSValueRef* args, JSValueRef* error
     set(context, dimensions, "height", number(size[1]));
     return dimensions;
   }
+  if (code == PeachCoreOp::sliderThumb) {
+    double values[PEACH_SLIDER_THUMB_VALUES];
+    if (!peach_node_slider_thumb(core, node(1), values)) return JSValueMakeNull(context);
+    JSValueRef numbers[PEACH_SLIDER_THUMB_VALUES];
+    for (int i = 0; i < PEACH_SLIDER_THUMB_VALUES; ++i) numbers[i] = number(values[i]);
+    return JSObjectMakeArray(context, PEACH_SLIDER_THUMB_VALUES, numbers, error);
+  }
   if (code == PeachCoreOp::readIntersection) {
     double values[kIntersectionValues];
     if (!peachIntersectionValues(core, value(1), values)) return JSValueMakeNull(context);

@@ -702,6 +702,17 @@ export type PeachCssTextStyle = {
   placeholder: [number, number, number, number] | null
 }
 
+export type SliderThumb = readonly [
+  width: number,
+  height: number,
+  radiusX: number,
+  radiusY: number,
+  borderWidth: number,
+  // 0xAARRGGBB
+  color: number,
+  borderColor: number,
+]
+
 export type PeachResizeBox = readonly [
   x: number,
   y: number,
@@ -812,6 +823,8 @@ export interface PeachCore extends Partial<PeachHtmlGeometry> {
    */
   animationTimes?(node: PeachNode): ArrayLike<number>
   computedStyle?(node: PeachNode): Uint8Array
+  /** The thumb the page draws for a range, or null where it keeps the platform's. */
+  sliderThumb?(node: PeachNode): SliderThumb | null
   // compile turns the selector into a stylesheet record for a core that matches in its own
   // engine; the DOM client supplies it so light hosts never bundle the CSS compiler
   querySelector(

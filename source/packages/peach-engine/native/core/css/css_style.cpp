@@ -311,6 +311,9 @@ class PendingSlots {
 };
 }  // namespace
 
+// the values of peach_node_slider_thumb, empty for the platform's thumb
+using SliderThumb = std::optional<std::array<double, PEACH_SLIDER_THUMB_VALUES>>;
+
 struct peach_core_impl::CssStyle {
   ValueResolver values;
   StyleDocument document{[](void* context, const SheetChunk& chunk, bool added) {
@@ -357,6 +360,9 @@ struct peach_core_impl::CssStyle {
   // the batch has linked every parent
   std::vector<int> ancestorRoles;
   std::map<int, std::shared_ptr<const std::string>> viewTransitionNames;
+  // the range inputs whose thumb the platform asked for, each with the one it was answered
+  std::unordered_map<int, SliderThumb> sliderThumbs;
+  bool sliderThumbsStyled = false;
   struct AnchorPlacement {
     std::array<std::optional<double>, 4> insets;
     int parent;
@@ -863,6 +869,7 @@ void peach_core_impl::cssStyleRetire(CssHost& host, int slot) {
     if (!style->skipTransitions.empty()) style->skipTransitions.erase(slot);
     if (!style->domFacts.empty()) style->domFacts.erase(slot);
     if (!style->viewTransitionNames.empty()) style->viewTransitionNames.erase(slot);
+    if (!style->sliderThumbs.empty()) style->sliderThumbs.erase(slot);
     if (!style->anchors.empty()) style->anchors.erase(slot);
     if (style->virtualBody == slot) style->virtualBody = -1;
     if (!style->textParents.empty()) style->textParents.erase(slot);
@@ -1046,6 +1053,56 @@ class CssDomElementFacts final : public DomElementFacts {
 bool drawsOwnControl(const ComputedStyle* computed) {
   const auto* appearance = computed ? computed->entry(StyleGroup::Paint, PEACH_FIELD_appearance) : nullptr;
   return appearance && appearance->value[0] == PEACH_ENUM_appearance_none;
+}
+
+SliderThumb sliderThumb(CssHost& host, CssStyle& style, int slot) {
+  const auto* element = style.document.elementAt(slot);
+  if (!element || !element->computed || !style.document.hasGeneratedRules(GeneratedPseudo::SliderThumb)) return {};
+  StyleInputs inputs;
+  inputs.dark = host.device().dark != 0;
+  const auto thumb = style.queries.computePseudo(element->node, GeneratedPseudo::SliderThumb,
+      StyleHints{.tag = "#slider-thumb"}, style.values, inputs);
+  if (!drawsOwnControl(thumb.get())) return {};
+  const auto length = [&](std::initializer_list<uint32_t> fields) {
+    for (const auto field : fields)
+      if (const auto* entry = thumb->entry(StyleGroup::Box, field))
+        return entry->unit == PEACH_STYLE_NUMBER || entry->unit == PEACH_STYLE_POINT ? std::max(0.0, entry->value[0]) : 0.0;
+    return 0.0;
+  };
+  const auto argb = [&](std::initializer_list<uint32_t> fields) {
+    for (const auto field : fields)
+      if (const auto* entry = thumb->entry(StyleGroup::Paint, field)) {
+        const auto channel = [&](int at) { return std::round(std::clamp(entry->value[at], 0.0, 1.0) * 255); };
+        return ((channel(3) * 256 + channel(0)) * 256 + channel(1)) * 256 + channel(2);
+      }
+    return 0.0;
+  };
+  const double width = length({PEACH_FIELD_width}), height = length({PEACH_FIELD_height});
+  double radiusX = 0, radiusY = 0;
+  const auto* corner = thumb->entry(StyleGroup::Paint, PEACH_FIELD_borderTopLeftRadius);
+  if (!corner) corner = thumb->entry(StyleGroup::Paint, PEACH_FIELD_borderRadius);
+  if (corner && corner->unit == PEACH_STYLE_POINT) {
+    radiusX = corner->value[0] + corner->value[1] * width;
+    radiusY = corner->value[2] + corner->value[3] * height;
+  } else if (corner) radiusX = radiusY = corner->value[0];
+  // css shrinks both radii alike until neighboring corners fit their side
+  const double fit = std::min({1.0, radiusX > 0 ? width / 2 / radiusX : 1.0, radiusY > 0 ? height / 2 / radiusY : 1.0});
+  return SliderThumb{{width, height, radiusX * fit, radiusY * fit,
+      length({PEACH_FIELD_borderTopWidth, PEACH_FIELD_borderWidth}), argb({PEACH_FIELD_backgroundColor}),
+      argb({PEACH_FIELD_borderTopColor, PEACH_FIELD_borderColor})}};
+}
+
+// a rule of the thumb alone, its media query or a variable it reads leaves the input's own style as it was
+void restyleSliderThumbs(CssHost& host, CssStyle& style) {
+  if (style.sliderThumbs.empty()) return;
+  const bool styled = style.document.hasGeneratedRules(GeneratedPseudo::SliderThumb);
+  if (!styled && !style.sliderThumbsStyled) return;
+  style.sliderThumbsStyled = styled;
+  for (auto& [slot, shown] : style.sliderThumbs)
+    if (auto next = sliderThumb(host, style, slot); next != shown) {
+      shown = next;
+      host.controlStyleChanged(slot);
+    }
 }
 
 bool sameControlTint(const ComputedStyle& before, const ComputedStyle& after) {
@@ -1633,6 +1690,7 @@ bool peach_core_impl::cssStyleRestyle(CssHost& host) {
   }
   style->textParents.clear();
   style->skipTransitions.clear();
+  restyleSliderThumbs(host, *style);
   host.finishRestyle(applied.layout, applied.transform);
   if (cssStyleAnimating(style))
     host.requestFrame();
@@ -2248,6 +2306,16 @@ uint32_t peach_core_impl::cssTextStyle(CssHost& host, int slot,
       output->has_placeholder = 1;
     }
   }
+  return 1;
+}
+
+uint32_t peach_core_impl::cssSliderThumb(CssHost& host, int slot, double values[PEACH_SLIDER_THUMB_VALUES]) {
+  if (!host.style || slot < 0 || !host.live(slot)) return 0;
+  PlatformColorScope palette(host.state.platformColor, host.state.colorTraits);
+  const auto thumb = sliderThumb(host, *host.style, slot);
+  host.style->sliderThumbs.insert_or_assign(slot, thumb);
+  if (!thumb) return 0;
+  std::ranges::copy(*thumb, values);
   return 1;
 }
 
