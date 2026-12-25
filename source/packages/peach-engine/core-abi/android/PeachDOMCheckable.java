@@ -52,10 +52,13 @@ final class PeachDOMCheckable {
     view.setChecked(props.checked);
     view.setEnabled(!props.disabled);
     if (props.tint != null) view.setButtonTintList(ColorStateList.valueOf(props.tint));
+    view.setTag(props.tint);
   }
 
+  // a tint list taken off again takes the drawable's own colors with it, so a control that loses its tint is a new view
   static boolean shows(View view, Props props) {
-    return props == null ? !(view instanceof CheckBox || view instanceof RadioButton)
-        : props.radio ? view instanceof RadioButton : view instanceof CheckBox;
+    if (props == null) return !(view instanceof CheckBox || view instanceof RadioButton);
+    return (props.radio ? view instanceof RadioButton : view instanceof CheckBox)
+        && (props.tint != null || view.getTag() == null);
   }
 }
