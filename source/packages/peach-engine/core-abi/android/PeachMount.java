@@ -1286,14 +1286,12 @@ public final class PeachMount {
           }
 
           @Override public void computeScroll() {
-            if (!drag.once.now()) return;
             super.computeScroll();
             drag.step(this);
           }
 
           @Override public void postInvalidateOnAnimation() {
             super.postInvalidateOnAnimation();
-            scrollSteps.goesOn(this);
           }
 
           // a scroll by nothing ends the view's own fling
@@ -1395,14 +1393,12 @@ public final class PeachMount {
           }
 
           @Override public void computeScroll() {
-            if (!drag.once.now()) return;
             super.computeScroll();
             drag.step(this);
           }
 
           @Override public void postInvalidateOnAnimation() {
             super.postInvalidateOnAnimation();
-            scrollSteps.goesOn(this);
           }
 
           // a scroll by nothing ends the view's own fling
