@@ -48,12 +48,12 @@ class StyleQueries {
       const std::shared_ptr<const ComputedStyle>& base, StyleInputs) const;
   std::shared_ptr<const ComputedStyle> computePseudo(
       Node, GeneratedPseudo, StyleHints, ValueResolver&, StyleInputs, bool* cacheable = nullptr);
-  std::optional<Color> placeholderColor(Node, ValueResolver&);
+  std::optional<Color> placeholderColor(Node, ValueResolver&, const StyleInputs&);
   std::shared_ptr<const ComputedStyle> resolveVirtualChildStyle(
-      Node parent, std::string_view tag, std::string_view classes, ValueResolver&);
+      Node parent, std::string_view tag, std::string_view classes, ValueResolver&, StyleInputs);
 
   SharedValue customValue(Node, std::string_view) const;
-  std::optional<Color> resolveChildColor(Node, ValueView) const;
+  std::optional<Color> resolveChildColor(Node, ValueView, const StyleInputs&) const;
   const VariableRegistration* registration(std::string_view) const;
 
  private:
@@ -96,7 +96,7 @@ class StyleQueries {
     std::vector<uint32_t> changed, containerNames;
     uint8_t axes = 0;
     double font = 0;
-    bool containerChanged = false;
+    bool containerChanged = false, fontChanged = false;
   };
 
   struct Update {
@@ -132,7 +132,7 @@ class StyleQueries {
   void detachPlan(RestyleSlot&);
   void attachPlan(Element&, RestyleSlot&, MatchAncestors&);
   std::shared_ptr<MatchPlan> planFor(Element&, MatchAncestors&);
-  std::span<const MatchedBlock> activeBlocks(Node, MatchPlan&, QueryReads&);
+  std::span<const MatchedBlock> activeBlocks(const QueryContext&, MatchPlan&, const StyleInputs&);
   Slot variableScope(Slot);
   SharedValue customValueInPass(Slot, std::string_view);
 
@@ -142,6 +142,7 @@ class StyleQueries {
   };
 
   SharedValue customValue(QueryElement, std::string_view) const;
+  ComputeLength lengthOn(Node, const QueryMeasure&) const;
   QueryElement parent(QueryElement) const;
   bool hasOverride(QueryElement, std::string_view) const;
 
@@ -154,7 +155,6 @@ class StyleQueries {
   uint64_t animationRevision_ = 0;
   uint64_t environmentRevision_ = 0;
   uint64_t registrationRevision_ = 0;
-  mutable std::string propertyText_;
   uint64_t mediaRevision_ = 1;
   uint64_t scopePass_ = 0;
   uint64_t variableRevision_ = 0;

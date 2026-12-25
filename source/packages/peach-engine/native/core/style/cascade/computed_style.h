@@ -257,6 +257,8 @@ class ValueResolver {
   std::unique_ptr<Cache> cache_;
 };
 
+// what the lengths on an element that is styled are measured by
+LengthContext lengthsOn(const ComputedStyle&, const StyleInputs&);
 bool supportsDeclaration(std::string_view name, ValueView value);
 int svgPresentationAttributeIndex(std::string_view name);
 bool isSvgPresentationAttribute(std::string_view name);

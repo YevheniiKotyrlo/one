@@ -734,6 +734,54 @@ bool borderBoxByDefault(const StyleHints& hints) {
 
 using ParseValue = std::function<const SpecifiedValue&(const Property&, ValueView, bool)>;
 
+enum FontUnit : unsigned { Ch = 1, Ex = 2, Lh = 4 };
+
+struct FontFace {
+  std::string_view family;
+  double weight;
+  bool italic;
+};
+
+template <typename Entry>
+FontFace fontFace(const Entry& entry) {
+  const auto* family = entry(PEACH_FIELD_fontFamily);
+  return {family ? peach_style_store::styleText(*family) : std::string_view(kInitialFontFamily),
+          firstValue(entry(PEACH_FIELD_fontWeight), 400), firstValue(entry(PEACH_FIELD_fontStyle)) != 0};
+}
+
+double normalLine(const FontFace& font, double size, const StyleInputs& inputs) {
+  const auto line = inputs.normalLineHeight ? inputs.normalLineHeight(font.family, size, font.weight, font.italic)
+                                            : std::nullopt;
+  return line.value_or(size * 1.2);
+}
+
+// the pixels of the units a font has at a size, where a line height that is set stays
+void measureFont(LengthContext& lengths, const FontFace& font, double size, unsigned units, const StyleInputs& inputs) {
+  if ((units & Ch) && inputs.zeroAdvance)
+    lengths.zeroAdvance = inputs.zeroAdvance(font.family, size, font.weight, font.italic);
+  if ((units & Ex) && inputs.xHeight) lengths.xHeight = inputs.xHeight(font.family, size, font.weight, font.italic);
+  if ((units & Lh) && !lengths.lineHeight) lengths.lineHeight = normalLine(font, size, inputs);
+}
+
+unsigned fontUnitsIn(ValueView value) {
+  unsigned units = 0;
+  for (const auto& token : value) {
+    if (token.kind != Kind::Dimension) continue;
+    if (cssEqual(token.text, "ch")) units |= Ch;
+    if (cssEqual(token.text, "ex")) units |= Ex;
+    if (cssEqual(token.text, "lh")) units |= Lh;
+  }
+  return units;
+}
+
+// how much of an element's own font a length is measured by
+enum class FontMeasure : uint8_t { Size, Glyphs, LineHeight, Count };
+
+bool setsFont(std::string_view name, FontMeasure measure) {
+  return name == "all" || name == "font" || name == "font-size" || name == "font-family" || name == "font-weight" ||
+      name == "font-style" || (measure == FontMeasure::LineHeight && name == "line-height");
+}
+
 class Compute {
  public:
   Compute(const StyleHints& hints, const ComputedStyle* parent, const StyleInputs& inputs,
@@ -748,6 +796,12 @@ class Compute {
   RecordMap records;
 
  private:
+  std::vector<ResolvedDeclaration> cascade(std::span<const ValueBlock> blocks, const LookupVariable& lookup,
+                                           std::optional<FontMeasure> font = {});
+  std::optional<ValueTokens> substitute(ValueView value, const LookupVariable& lookup);
+  std::optional<double> pixels(const ValueToken& length, std::span<const ValueBlock> blocks, const LookupVariable& lookup);
+  FontFace font() const;
+  double normalLineHeight();
   void applyRn(const std::vector<ResolvedDeclaration>& declarations);
   void textStyle(const std::vector<ResolvedDeclaration>& declarations);
   bool cornerShape(std::string_view name, const ResolvedDeclaration& declaration);
@@ -781,7 +835,19 @@ class Compute {
   const StyleInputs& inputs_;
   const ParseValue& parse_;
   const LookupVariable* lookup_ = nullptr;
+  const ComputeLength* length_ = nullptr;
   LengthContext lengths_;
+  // the element's own font, cascaded ahead of its styles for a registered length that is measured by it
+  struct OwnFont {
+    struct Measured {
+      std::optional<LengthContext> lengths;
+      bool pending = false;
+    };
+    std::array<Measured, size_t(FontMeasure::Count)> measured;
+    std::map<const AuthoredValue*, std::optional<ValueTokens>> substituted;
+    bool readItself = false;
+  };
+  std::unique_ptr<OwnFont> ownFont_;
   std::string_view inputType_;
   ComputedText text_;
   Color current_ = black;
@@ -805,6 +871,7 @@ class Compute {
 
   std::optional<ComputedPaint> paint_;
   const AuthoredValue* backgroundSource_ = nullptr;
+  unsigned fontUnits_ = 0;
   std::optional<TransitionList> transitions_;
   std::optional<AnimationList> animations_;
   std::unique_ptr<AnchorStyle> anchor_;
@@ -985,32 +1052,48 @@ bool drawsOwnButton(std::span<const ValueBlock> blocks, Substitute&& substitute)
   return !value || none(*value);
 }
 
-void Compute::apply(std::span<const ValueBlock> blocks) {
-  VariableDeclarations custom;
-  for (const auto& block : blocks) {
-    if (!block.hasCustom) continue;
-    for (size_t i = 0; i < block.declarations.size(); ++i) {
-      const auto& decl = block.declarations[i];
-      if ((block.preResolved ? block.preResolved[i].isCustom : decl.name.starts_with("--")) &&
-          decl.name.size() > 2 && validCustomValue(decl.tokens))
-        custom.emplace(decl.name, VariableDeclaration{decl.tokens, block.position});
-    }
+std::optional<ValueTokens> Compute::substitute(ValueView value, const LookupVariable& lookup) {
+  return substituteValue(value, lookup, inputs_.functions, inputs_.query, inputs_.registration, result.dependencies,
+                         *length_);
+}
+
+std::optional<double> Compute::pixels(const ValueToken& length, std::span<const ValueBlock> blocks,
+                                      const LookupVariable& lookup) {
+  const auto unit = [&](std::string_view name) { return cssEqual(length.text, name); };
+  const bool root = hints_.tag == "html";
+  std::optional<FontMeasure> measure;
+  if (unit("lh") || (root && unit("rlh"))) measure = FontMeasure::LineHeight;
+  else if (unit("ch") || unit("ex")) measure = FontMeasure::Glyphs;
+  else if (unit("em") || (root && unit("rem"))) measure = FontMeasure::Size;
+  if (!measure) return pointValue(ValueView(&length, 1), inputs_.lengths, result.dependencies.bits);
+
+  if (!ownFont_) ownFont_ = std::make_unique<OwnFont>();
+  auto& own = ownFont_->measured[size_t(*measure)];
+  if (own.pending) {
+    ownFont_->readItself = true;
+    return {};
   }
-  result.variables = computeVariables(parent_ ? parent_->variables : nullptr, custom, inputs_.registration,
-      inputs_.functions, inputs_.query, result.dependencies, &result.variableOverrides);
-  LookupVariable lookup = [&](std::string_view name) {
-    if (inputs_.functions.parentVariable && !std::ranges::binary_search(result.variableOverrides, name)) {
-      const auto* registration = inputs_.registration ? inputs_.registration(name) : nullptr;
-      if (registration && !registration->inherits) return registration->initial;
-      return result.dependencies.readParentVariable(name, inputs_.functions.parentVariable);
-    }
-    return result.variables->get(name, inputs_.registration);
-  };
-  lookup_ = &lookup;
-  if (hints_.systemButton && !drawsOwnButton(blocks, [&](ValueView value) {
-        return substituteValue(value, lookup, inputs_.functions, inputs_.query, inputs_.registration,
-            result.dependencies);
-      })) result.systemButton = hints_.systemButton;
+  if (!own.lengths) {
+    own.pending = true;
+    const auto declarations = cascade(blocks, lookup, measure);
+    Compute font(hints_, parent_, inputs_, parse_);
+    if (hints_.tag == "#rn") font.applyRn(declarations);
+    else font.textStyle(declarations);
+    result.dependencies.bits |= font.result.dependencies.bits;
+    if (measure == FontMeasure::LineHeight && !font.lengths_.lineHeight) result.dependencies.bits |= FontMetrics;
+    const unsigned units = measure == FontMeasure::Glyphs ? Ch | Ex : measure == FontMeasure::LineHeight ? Lh : 0;
+    measureFont(font.lengths_, font.font(), font.lengths_.fontSize, units, inputs_);
+    own.lengths = font.lengths_;
+    own.pending = false;
+  }
+  return pointValue(ValueView(&length, 1), *own.lengths, result.dependencies.bits);
+}
+
+// the declarations in the order they apply, or those that set its font alone
+std::vector<ResolvedDeclaration> Compute::cascade(std::span<const ValueBlock> blocks, const LookupVariable& lookup,
+                                                  std::optional<FontMeasure> font) {
+  if (hints_.systemButton && !drawsOwnButton(blocks, [&](ValueView value) { return substitute(value, lookup); }))
+    result.systemButton = hints_.systemButton;
   const bool material = result.systemButton & PEACH_SYSTEM_BUTTON_MATERIAL;
   const auto& uaRules = browserSheet(!result.systemButton ? hints_.tag
       : result.systemButton & PEACH_SYSTEM_BUTTON_DISABLED
@@ -1020,18 +1103,29 @@ void Compute::apply(std::span<const ValueBlock> blocks) {
   for (const auto& block : blocks) totalDecls += block.declarations.size();
   std::vector<ResolvedDeclaration> declarations;
   declarations.reserve(totalDecls);
-  for (const auto& rule : uaRules) declarations.push_back({&rule, std::nullopt});
+  for (const auto& rule : uaRules)
+    if (!font || setsFont(rule.name, *font)) declarations.push_back({&rule, std::nullopt});
+  const size_t browserDeclarations = declarations.size();
+  const auto substituted = [&](const AuthoredValue& decl) {
+    if (!ownFont_) return substitute(decl.tokens, lookup);
+    auto& known = ownFont_->substituted;
+    if (const auto done = known.find(&decl); done != known.end()) return done->second;
+    const bool before = std::exchange(ownFont_->readItself, false);
+    auto value = substitute(decl.tokens, lookup);
+    if (std::exchange(ownFont_->readItself, before)) value.reset();
+    return font ? known.emplace(&decl, std::move(value)).first->second : value;
+  };
   bool rollsBack = std::ranges::any_of(blocks, &ValueBlock::hasRollback);
   for (const auto& block : blocks) {
     for (size_t i = 0; i < block.declarations.size(); ++i) {
       const auto& decl = block.declarations[i];
       const auto* pre = block.preResolved ? &block.preResolved[i] : nullptr;
       if (pre ? pre->isCustom : decl.name.starts_with("--")) continue;
+      if (font && !setsFont(decl.name, *font)) continue;
       const bool changed = pre ? pre->hasSubstitution : hasValueSubstitution(decl.tokens);
-      auto substituted = changed ? substituteValue(decl.tokens, lookup, inputs_.functions,
-          inputs_.query, inputs_.registration, result.dependencies) : std::nullopt;
-      rollsBack |= substituted && rollbackKeyword(*substituted);
-      declarations.push_back({&decl, std::move(substituted), changed, pre, &block.position});
+      auto value = changed ? substituted(decl) : std::nullopt;
+      rollsBack |= value && rollbackKeyword(*value);
+      declarations.push_back({&decl, std::move(value), changed, pre, &block.position});
     }
   }
   if (rollsBack) {
@@ -1053,7 +1147,7 @@ void Compute::apply(std::span<const ValueBlock> blocks) {
 
     const bool inheritedRtl = parent_ && parent_->text().rtl;
     bool rtl = cssEqual(hints_.direction, "rtl") || (!cssEqual(hints_.direction, "ltr") && inheritedRtl);
-    auto authored = std::span(declarations).subspan(uaRules.size());
+    auto authored = std::span(declarations).subspan(browserDeclarations);
     for (auto& decl : std::views::reverse(authored)) {
       if (decl.authored->name != "direction" || suppressed("direction", *decl.position)) continue;
       const auto value = decl.value();
@@ -1079,6 +1173,36 @@ void Compute::apply(std::span<const ValueBlock> blocks) {
     }
     std::erase_if(declarations, [](const ResolvedDeclaration& decl) { return !decl.authored; });
   }
+  return declarations;
+}
+
+void Compute::apply(std::span<const ValueBlock> blocks) {
+  const ComputeLength length = [&](const ValueToken& token, const LookupVariable& lookup) {
+    return pixels(token, blocks, lookup);
+  };
+  length_ = &length;
+  VariableDeclarations custom;
+  for (const auto& block : blocks) {
+    if (!block.hasCustom) continue;
+    for (size_t i = 0; i < block.declarations.size(); ++i) {
+      const auto& decl = block.declarations[i];
+      if ((block.preResolved ? block.preResolved[i].isCustom : decl.name.starts_with("--")) &&
+          decl.name.size() > 2 && validCustomValue(decl.tokens))
+        custom.emplace(decl.name, VariableDeclaration{decl.tokens, block.position});
+    }
+  }
+  result.variables = computeVariables(parent_ ? parent_->variables : nullptr, custom, inputs_.registration,
+      inputs_.functions, inputs_.query, result.dependencies, &result.variableOverrides, length);
+  LookupVariable lookup = [&](std::string_view name) {
+    if (inputs_.functions.parentVariable && !std::ranges::binary_search(result.variableOverrides, name)) {
+      const auto* registration = inputs_.registration ? inputs_.registration(name) : nullptr;
+      if (registration && !registration->inherits) return registration->initial;
+      return result.dependencies.readParentVariable(name, inputs_.functions.parentVariable);
+    }
+    return result.variables->get(name, inputs_.registration);
+  };
+  lookup_ = &lookup;
+  auto declarations = cascade(blocks, lookup);
   if (hints_.tag == "#rn") {
     applyRn(declarations);
     return;
@@ -1502,8 +1626,7 @@ bool Compute::attributeTokens(std::string_view name, ValueTokens& tokens) {
   }
   if (!tokenizeValue(*text, tokens)) return false;
   if (lookup_ && hasValueSubstitution(tokens)) {
-    auto value = substituteValue(tokens, *lookup_, inputs_.functions, inputs_.query, inputs_.registration,
-                                 result.dependencies);
+    auto value = substitute(tokens, *lookup_);
     if (!value) return false;
     tokens = std::move(*value);
   }
@@ -1737,6 +1860,15 @@ void Compute::svgStyle(const std::vector<ResolvedDeclaration>& declarations) {
   result.svgPaint = std::move(storage);
 }
 
+FontFace Compute::font() const {
+  return fontFace([this](uint32_t field) { return records.get(Group::Inherited, field); });
+}
+
+double Compute::normalLineHeight() {
+  if (inputs_.normalLineHeight) result.dependencies.bits |= FontMetrics;
+  return normalLine(font(), text_.fontSize, inputs_);
+}
+
 void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
   const auto tag = hints_.tag;
   const auto* inheritedGroup = parent_ ? parent_->inheritedGroupPtr().get() : nullptr;
@@ -1771,31 +1903,16 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
       lengths_.rootLineHeight = 19.2;
     }
   }
-  enum FontUnit { Ch = 1, Ex = 2 };
-  unsigned units = 0, inheritedUnits = 0;
+  unsigned inheritedUnits = 0;
   for (const auto& declaration : declarations) {
     if (declaration.pre && declaration.pre->hasConstant) continue;
-    unsigned used = 0;
-    for (const auto& token : declaration.value()) {
-      if (token.kind != Kind::Dimension) continue;
-      if (cssEqual(token.text, "ch")) used |= Ch;
-      if (cssEqual(token.text, "ex")) used |= Ex;
-    }
+    const unsigned used = fontUnitsIn(declaration.value()) & ~Lh;
     if (!used) continue;
-    units |= used;
+    fontUnits_ |= used;
     const std::string_view name = declaration.authored->name;
     if (name == "font-size" || name == "font") inheritedUnits |= used;
   }
-  const auto measureFontUnits = [&](unsigned used, double size) {
-    if (!used) return;
-    const auto* font = records.get(Group::Inherited, PEACH_FIELD_fontFamily);
-    const auto family = font ? peach_style_store::styleText(*font) : std::string_view(kInitialFontFamily);
-    const auto weight = firstValue(records.get(Group::Inherited, PEACH_FIELD_fontWeight), 400);
-    const bool italic = firstValue(records.get(Group::Inherited, PEACH_FIELD_fontStyle)) != 0;
-    if ((used & Ch) && inputs_.zeroAdvance) lengths_.zeroAdvance = inputs_.zeroAdvance(family, size, weight, italic);
-    if ((used & Ex) && inputs_.xHeight) lengths_.xHeight = inputs_.xHeight(family, size, weight, italic);
-  };
-  measureFontUnits(inheritedUnits, inheritedFont);
+  if (inheritedUnits) measureFont(lengths_, font(), inheritedFont, inheritedUnits, inputs_);
   if (tag.size() == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6') {
     heading_ = tag[1] - '1';
     text_.fontSize *= headingScale[heading_];
@@ -1958,7 +2075,7 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
   else if (!parent_ && dark_)
     records.set(Group::Inherited, PEACH_FIELD_color, PEACH_STYLE_NUMBER,
                 current_[0], current_[1], current_[2], current_[3]);
-  measureFontUnits(units, text_.fontSize);
+  if (fontUnits_) measureFont(lengths_, font(), text_.fontSize, fontUnits_, inputs_);
   if (text_.lineHeightRatio)
     lengths_.lineHeight = *text_.lineHeightRatio * text_.fontSize;
 
@@ -2238,19 +2355,7 @@ void Compute::textStyle(const std::vector<ResolvedDeclaration>& declarations) {
   }
   // inheritance and em-based geometry use the authored metrics; layout and paint share the adjusted runs
   text_.lineHeight = lengths_.lineHeight;
-  if (tag == "html") {
-    auto normal = [&] {
-      if (inputs_.normalLineHeight) {
-        const auto* font = records.get(Group::Inherited, PEACH_FIELD_fontFamily);
-        const auto family = font ? peach_style_store::styleText(*font) : std::string_view(kInitialFontFamily);
-        const auto weight = firstValue(records.get(Group::Inherited, PEACH_FIELD_fontWeight), 400);
-        const bool italic = firstValue(records.get(Group::Inherited, PEACH_FIELD_fontStyle)) != 0;
-        if (auto line = inputs_.normalLineHeight(family, text_.fontSize, weight, italic)) return *line;
-      }
-      return text_.fontSize * 1.2;
-    };
-    lengths_.rootLineHeight = lengths_.lineHeight ? *lengths_.lineHeight : normal();
-  }
+  if (tag == "html") lengths_.rootLineHeight = lengths_.lineHeight ? *lengths_.lineHeight : normalLineHeight();
   result.rootLineHeight = lengths_.rootLineHeight;
   double scale = 1;
   if (const auto scaleFont = inputs_.query.scaleFont) {
@@ -3546,6 +3651,19 @@ void Compute::finish() {
       result.animations = std::make_shared<const std::vector<StyleAnimation>>(std::move(animations));
     if (result.animations && backgroundSource_ && !result.dependencies.variables.empty()) {
       auto lengths = lengths_;
+      // a sample can take a branch of the background this style did not
+      const ValueView source = backgroundSource_->tokens;
+      if (const unsigned units = fontUnitsIn(source) & ~fontUnits_) {
+        measureFont(lengths, font(), lengths.fontSize, units, inputs_);
+        if ((units & Lh) && !lengths_.lineHeight) result.dependencies.bits |= FontMetrics;
+      }
+      for (const auto& token : source)
+        if (token.kind == Kind::Dimension) pointValue(ValueView(&token, 1), lengths, result.dependencies.bits);
+      // samples are drawn between two passes, where no container can be asked
+      if (lengths.containerSize) {
+        if (result.dependencies.bits & ContainerWidth) lengths.containerWidth = lengths.containerSize(ContainerAxis::Width);
+        if (result.dependencies.bits & ContainerHeight) lengths.containerHeight = lengths.containerSize(ContainerAxis::Height);
+      }
       lengths.containerSize = {};
       result.animatedBackground = std::make_shared<const AnimatedBackground>(AnimatedBackground{
           backgroundSource_->tokens, std::move(lengths), inputs_.query, current_, backgroundSource_->name == "background", dark_});
@@ -4293,6 +4411,19 @@ bool ComputedStyle::canReuseWithParent(const ComputedStyle* before, const Comput
   const auto* currentDisplay = after->entry(Group::Box, PEACH_FIELD_display);
   return bool(previousDisplay) == bool(currentDisplay) &&
     (!previousDisplay || previousDisplay->value[0] == currentDisplay->value[0]);
+}
+
+LengthContext lengthsOn(const ComputedStyle& style, const StyleInputs& inputs) {
+  const auto font = fontFace([&](uint32_t field) { return style.entry(Group::Inherited, field); });
+  LengthContext lengths = inputs.lengths;
+  lengths.fontSize = style.text().fontSize;
+  lengths.rootFontSize = style.rootFontSize;
+  lengths.rootLineHeight = style.rootLineHeight;
+  // a React Native element inherits no text style, and its own font measures its lengths
+  if (style.rn) lengths.fontSize = firstValue(style.entry(Group::Inherited, PEACH_FIELD_fontSize), lengths.fontSize);
+  else lengths.lineHeight = style.text().lineHeight;
+  measureFont(lengths, font, lengths.fontSize, Ch | Ex | Lh, inputs);
+  return lengths;
 }
 
 void appendStyleChanges(const ComputedStyle* before, const ComputedStyle& after, Records& changes) {

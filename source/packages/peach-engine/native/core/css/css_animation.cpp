@@ -1104,7 +1104,10 @@ bool CssAnimations::sample(NodeAnimations& node, double time, Slot slot, const d
       const FindVariableRegistration registration = [&](std::string_view name) {
         return background->queries->registration(name);
       };
-      if (auto value = substituteValue(source.source, lookup, {}, source.environment, registration, dependencies)) {
+      const ComputeLength length = [&](const ValueToken& token, const LookupVariable&) {
+        return pointValue(ValueView(&token, 1), source.lengths, dependencies.bits);
+      };
+      if (auto value = substituteValue(source.source, lookup, {}, source.environment, registration, dependencies, length)) {
         ComputedPaint paint;
         if (auto image = applyBackgroundImage(paint, source.shorthand, *value, source.lengths,
                                               dependencies.bits, source.color, source.dark))
