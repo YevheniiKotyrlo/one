@@ -18,6 +18,11 @@
 .pixels { --gap: 24px }
 .forty { --gap: 40px }
 .hundred { --gap: 100px }
+.line { width: 1lh }
+.doubled { line-height: 2lh; width: 1lh }
+.scaled { line-height: 1.5 }
+.lettered { letter-spacing: 1lh; line-height: 30px; width: 1lh }
+.lined { font-size: 1lh; width: 1em }
 .root { --gap: 2rem }
 .share { --inset: calc(10% + 1em) }
 .list { --gaps: 1em 2em }
