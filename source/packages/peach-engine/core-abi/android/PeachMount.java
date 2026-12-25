@@ -2146,7 +2146,7 @@ public final class PeachMount {
     if (record.flag()) {
       PeachDOMRangeInput.Props props = new PeachDOMRangeInput.Props(record);
       putViewProperties(rangeInputProps, handle, props);
-      if (view instanceof PeachDOMRangeInput) ((PeachDOMRangeInput) view).configure(props);
+      if (PeachDOMRangeInput.shows(view, props)) ((PeachDOMRangeInput) view).configure(props);
     } else removeViewProperties(rangeInputProps, handle);
   }
 
@@ -2704,8 +2704,7 @@ public final class PeachMount {
     if (!replace && (checkViewTypes || viewTypesChanged)) {
       boolean changedDateInput = (dateInputProps.get(handle) != null)
           != (node != null && node.view instanceof PeachDOMDateInput);
-      boolean changedRangeInput = (rangeInputProps.get(handle) != null)
-          != (node != null && node.view instanceof PeachDOMRangeInput);
+      boolean changedRangeInput = !PeachDOMRangeInput.shows(node == null ? null : node.view, rangeInputProps.get(handle));
       boolean changedCheckable = node != null && !PeachDOMCheckable.shows(node.view, checkableProps.get(handle));
       boolean changedSelect = (selectProps.get(handle) != null)
           != (node != null && node.view instanceof PeachDOMSelect);

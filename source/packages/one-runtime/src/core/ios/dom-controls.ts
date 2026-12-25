@@ -258,3 +258,8 @@ export function configureInput(
 export function clearControl(node: PeachNode) {
   containerListeners.delete(node)
 }
+
+export function clearDOMControl(node: PeachNode, stays?: boolean) {
+  clearControl(node)
+  if (stays) __peachCall('dropControl', node)
+}

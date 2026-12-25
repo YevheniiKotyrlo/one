@@ -60,6 +60,8 @@ final class PeachEditText extends EditText {
   private final int[] domColors = new int[4];
   private boolean propHint, propSelection;
   private boolean themeHighlight = true;
+  // the theme's caret, while the page's color is on it
+  private Drawable.ConstantState themeCursor;
   // peach_dom_edit_kind, as the core and the iOS editor report edits
   private static final int EDIT_INSERT = 0, EDIT_NEWLINE = 1, EDIT_BACKSPACE = 2,
       EDIT_DELETE = 3, EDIT_PASTE = 4, EDIT_COMPOSITION = 5, COMPOSITION_START = 6,
@@ -524,8 +526,14 @@ final class PeachEditText extends EditText {
     // caret-color; transparent tints the caret away. auto keeps the theme's accent
     Drawable cursor = Build.VERSION.SDK_INT >= 29 ? getTextCursorDrawable() : null;
     if (cursor != null) {
-      if (props.has("cursorColor")) cursor.mutate().setTint(props.optInt("cursorColor"));
-      else cursor.setTintList(null);
+      if (props.has("cursorColor")) {
+        if (themeCursor == null) themeCursor = cursor.getConstantState();
+        cursor.mutate().setTint(props.optInt("cursorColor"));
+      } else if (themeCursor != null) {
+        // a tint list taken off takes the theme's color with it
+        setTextCursorDrawable(themeCursor.newDrawable(getResources(), getContext().getTheme()));
+        themeCursor = null;
+      }
     }
     setSelectAllOnFocus(props.optBoolean("selectTextOnFocus"));
     String hint = props.optString("placeholder", "");
