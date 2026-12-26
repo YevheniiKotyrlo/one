@@ -1705,7 +1705,8 @@ public final class PeachMount {
         }
         KeyboardGesture gesture = keyboardGestures.get(handle);
         if (gesture != null) {
-          PeachKeyboardGestureArea area = new PeachKeyboardGestureArea(context);
+          PeachKeyboardGestureArea area = new PeachKeyboardGestureArea(context,
+              ((PeachActivity) root.getContext())::keyboardSettles);
           gesture.apply(area);
           return new Node(area, area);
         }
