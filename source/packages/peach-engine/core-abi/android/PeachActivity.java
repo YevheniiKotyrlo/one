@@ -1130,8 +1130,8 @@ public class PeachActivity extends PeachActivityBase {
     }
   }
 
-  private void loadImage(int resource, String url) {
-    imageLoader.load(resource, url, load -> {
+  private void loadImage(int resource, byte[] address) {
+    imageLoader.load(resource, new PeachImageLoader.Address(address), load -> {
       PeachImageLoader.Picture decoded = load == null ? null : load.picture;
       int width = decoded == null ? 0 : decoded.width;
       int height = decoded == null ? 0 : decoded.height;
@@ -1278,12 +1278,12 @@ public class PeachActivity extends PeachActivityBase {
     }
   }
 
-  private void requestImage(int request, String url, String headers, boolean prefetch) {
-    imageLoader.request(request, url, headers, prefetch);
+  private void requestImage(int request, byte[] address, String headers, boolean prefetch) {
+    imageLoader.request(request, new PeachImageLoader.Address(address), headers, prefetch);
   }
 
-  private void prefetchImage(String url) {
-    imageLoader.prefetch(url);
+  private void prefetchImage(byte[] address) {
+    imageLoader.prefetch(new PeachImageLoader.Address(address));
   }
 
   private void abortImageRequest(int request) { imageLoader.abort(request); }
@@ -1313,7 +1313,9 @@ public class PeachActivity extends PeachActivityBase {
     else controller.hide(WindowInsetsCompat.Type.ime());
   }
 
-  private boolean isImageCached(String url) { return imageLoader.isCached(url); }
+  private boolean isImageCached(byte[] address) {
+    return imageLoader.isCached(new PeachImageLoader.Address(address));
+  }
 
   private long[] platformAttachments(boolean first) {
     return mount.platformAttachments(first, accessibility.isEnabled());
