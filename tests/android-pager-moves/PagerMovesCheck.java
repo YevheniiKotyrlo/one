@@ -81,7 +81,7 @@ public class PagerMovesCheck {
     private final List<String> sent = new ArrayList<>(), heard = new ArrayList<>();
     private final Runnable frame = this::frame;
     private final PeachScrollSteps steps = new PeachScrollSteps(this::requestFrame);
-    private final PeachContainerEvents events = new PeachContainerEvents(posted::add, this::hears, this::requestFrame);
+    private final PeachReports reports = new PeachReports(posted::add, this::requestFrame);
     private boolean framing, moved;
     boolean animating, trails;
     Runnable mounts;
@@ -97,7 +97,7 @@ public class PagerMovesCheck {
 
     void send(int node, String name, int place) {
       sent.add(node + name + place);
-      events.send(node, name, Integer.toString(place));
+      reports.add(inFrame -> hears(node, name, place, inFrame));
     }
 
     void containerMoved() {
@@ -105,10 +105,10 @@ public class PagerMovesCheck {
       requestFrame();
     }
 
-    private void hears(long node, String name, String payload, boolean inFrame) {
+    private void hears(int node, String name, int place, boolean inFrame) {
       if (inFrame != framing) throw new AssertionError("the runtime is given a turn within a frame's own");
-      heard.add(node + name + payload);
-      if (name.equals("scroll")) pagers.get((int) node).follower = Integer.parseInt(payload);
+      heard.add(node + name + place);
+      if (name.equals("scroll")) pagers.get(node).follower = place;
       Pager next = answers;
       answers = null;
       if (next != null) next.report("answer");
@@ -130,7 +130,7 @@ public class PagerMovesCheck {
       boolean goesOn = steps.step();
       if (moved) {
         moved = false;
-        events.deliver(true);
+        reports.deliver(true);
       }
       framing = false;
       if (mounts != null) {

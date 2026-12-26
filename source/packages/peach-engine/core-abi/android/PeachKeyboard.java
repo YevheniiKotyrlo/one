@@ -1,6 +1,7 @@
 package dev.peach.core;
 
 import android.view.View;
+import android.view.animation.AnimationUtils;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsAnimationCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -9,6 +10,10 @@ import java.util.List;
 final class PeachKeyboard {
   interface Listener {
     void send(int phase, float height, float progress, long duration, int target);
+    void started();
+    // the draw to come in this refresh shows the keyboard where the last report has it
+    void stepped();
+    void ended();
   }
 
   private final View root;
@@ -17,6 +22,8 @@ final class PeachKeyboard {
   private int height;
   private int openHeight;
   private int destination;
+  // ms of the vsync the transition started in
+  private long started;
 
   PeachKeyboard(View root, Listener listener, Runnable insetsChanged) {
     this.root = root;
@@ -32,6 +39,8 @@ final class PeachKeyboard {
           if (animation == transition) {
             if (destination > 0) openHeight = destination;
             emit(0, destination, animation.getDurationMillis());
+            started = AnimationUtils.currentAnimationTimeMillis();
+            listener.started();
           }
           return bounds;
         }
@@ -41,6 +50,8 @@ final class PeachKeyboard {
           if (transition != null && animations.contains(transition)) {
             height = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
             emit(1, height, transition.getDurationMillis());
+            // android starts a transition and takes its first step amid the draw, too late for a frame
+            if (AnimationUtils.currentAnimationTimeMillis() != started) listener.stepped();
           }
           return insets;
         }
@@ -50,6 +61,7 @@ final class PeachKeyboard {
             transition = null;
             height = destination;
             emit(2, height, animation.getDurationMillis());
+            listener.ended();
           }
         }
     });

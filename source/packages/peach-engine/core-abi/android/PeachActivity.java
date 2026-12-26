@@ -432,9 +432,8 @@ public class PeachActivity extends PeachActivityBase {
   private boolean nativeOwnsTouch;
   // reports from native fields the page has not heard yet
   private int inputReports;
-  private final PeachContainerEvents containerEvents = new PeachContainerEvents(event -> root.post(event),
-      (node, name, payload, inFrame) -> { if (attached) deliverContainer(node, name, payload, inFrame); },
-      this::requestFrame);
+  private final PeachReports containerReports = new PeachReports(report -> root.post(report), this::requestFrame);
+  private final PeachReports keyboardReports = new PeachReports(report -> root.post(report), this::requestFrame);
   private boolean scrollClaimedCoreTouch;
   private float panX;
   private float panY;
@@ -807,18 +806,30 @@ public class PeachActivity extends PeachActivityBase {
             }
           });
         },
-        containerEvents);
+        (node, name, payload) -> containerReports.add(
+            inFrame -> { if (attached) deliverContainer(node, name, payload, inFrame); }));
     root.addOnLayoutChangeListener((view, left, top, right, bottom,
                                     oldLeft, oldTop, oldRight, oldBottom) -> attachDevice());
-    new PeachKeyboard(root, (phase, height, progress, duration, target) ->
-        root.post(() -> {
-          if (attached) {
-            reportKeyboard(phase, height, progress, duration, target);
-            onKeyboardTransition(phase, height, duration, target);
-            if (phase == 2) reportReactKeyboardFrame(height);
-            requestFrame();
-          }
-        }), () -> root.post(this::attachDevice));
+    new PeachKeyboard(root, new PeachKeyboard.Listener() {
+      @Override public void send(int phase, float height, float progress, long duration, int target) {
+        keyboardReports.add(inFrame -> {
+          if (!attached) return;
+          reportKeyboard(phase, height, progress, duration, target);
+          onKeyboardTransition(phase, height, duration, target);
+          if (phase == 2) reportReactKeyboardFrame(height);
+        });
+      }
+
+      @Override public void started() { frames.startSteps(); }
+
+      @Override public void stepped() {
+        keyboardReports.deliver(false);
+        requestFrame();
+        frames.step();
+      }
+
+      @Override public void ended() { frames.endSteps(); }
+    }, () -> root.post(this::attachDevice));
     if (Build.VERSION.SDK_INT >= 34) {
       contrast = new ContrastWatch(this);
     }
@@ -993,7 +1004,7 @@ public class PeachActivity extends PeachActivityBase {
 
   final void containerMoved() { if (attached) requestContainerFrame(); }
 
-  private boolean deliverContainerEvents() { return containerEvents.deliver(true); }
+  private boolean deliverContainerEvents() { return containerReports.deliver(true); }
 
   private boolean stepFrameScroll() {
     boolean seeking = mount.stepScrollSeeks();

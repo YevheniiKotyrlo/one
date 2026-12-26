@@ -8,6 +8,7 @@ import android.view.AttachedSurfaceControl;
 import android.view.SurfaceControl;
 import android.view.View;
 import android.view.ViewTreeObserver;
+import android.view.animation.AnimationUtils;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
 
@@ -21,7 +22,7 @@ final class PeachFrameLoop {
   private static final int LONGEST_LINE = 3;
 
   private final Handler main = new Handler(Looper.getMainLooper());
-  private final PeachDisplayLink display = new PeachDisplayLink(this::run);
+  private final PeachDisplayLink display = new PeachDisplayLink(this::onVsync);
   private final Supplier<View> window;
   private final DoubleSupplier refresh;
   private final Frame frame;
@@ -40,6 +41,13 @@ final class PeachFrameLoop {
   private int measure;
   // refreshes to begin no frame at
   private int surplus;
+  // the window moves by itself, as it does for its keyboard
+  private boolean stepping;
+  // ms of the vsync that had a step last
+  private long stepped;
+  // the display's frame, while it waits for the window's step
+  private Runnable waiting;
+  private final Runnable unstepped = this::goOnWithoutStep;
 
   // onMoved fires when a frame wants the next at the next vsync
   PeachFrameLoop(Supplier<View> window, DoubleSupplier refresh, Frame frame, Runnable onMoved) {
@@ -76,26 +84,78 @@ final class PeachFrameLoop {
   // a frame between two vsyncs, whose picture's time nobody tells. time is in ns
   void runNow(long time) { run(time / 1_000_000.0, Double.NaN, Double.NaN); }
 
+  // android takes a step of the window's once the display's callbacks have run, and draws it at once. so while
+  // the window moves the display is asked at each refresh, and its frame waits for the step
+  void startSteps() {
+    stepping = true;
+    arm();
+  }
+
+  // a finger's comes ahead of the display's callbacks, which then find it taken
+  void step() {
+    stepping = true;
+    stepped = AnimationUtils.currentAnimationTimeMillis();
+    if (waiting != null) begin();
+  }
+
+  void endSteps() {
+    stepping = false;
+    arm();
+  }
+
   void close() {
     visible = false;
     delay = Double.NaN;
+    waiting = null;
     display.cancel();
     main.removeCallbacksAndMessages(null);
   }
 
   private void arm() {
-    if (running) return;
+    if (running || waiting != null) return;
     display.cancel();
     due = Double.NaN;
     // the display's line drains while the app rests
     if (delay != 0) surplus = 0;
-    if (!visible || held || Double.isNaN(delay)) return;
-    due = SystemClock.uptimeMillis() + delay;
-    display.schedule(delay);
+    double next = stepping ? 0 : delay;
+    if (!visible || held || Double.isNaN(next)) return;
+    due = SystemClock.uptimeMillis() + next;
+    display.schedule(next);
+  }
+
+  private void onVsync(double vsync, double deadline, double shown) {
+    if (!stepping || stepped == AnimationUtils.currentAnimationTimeMillis()) {
+      run(vsync, deadline, shown);
+      return;
+    }
+    // until the step comes, or another movement starts
+    stepping = false;
+    waiting = () -> run(vsync, deadline, shown);
+    // ahead of what a pending draw holds back
+    main.postAtFrontOfQueue(unstepped);
+  }
+
+  // as when a finger holds the keyboard still
+  private void goOnWithoutStep() {
+    if (delay == 0) {
+      begin();
+      return;
+    }
+    waiting = null;
+    arm();
+  }
+
+  private void begin() {
+    Runnable frame = waiting;
+    waiting = null;
+    main.removeCallbacks(unstepped);
+    if (visible && !held) frame.run();
+    else arm();
   }
 
   private void run(double vsync, double deadline, double shown) {
-    if (surplus > 0) {
+    // a window that moves by itself draws at each refresh, whether a frame begins or not
+    if (surplus > 0 && !stepping) {
       surplus--;
       arm();
       return;

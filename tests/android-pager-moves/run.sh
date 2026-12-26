@@ -19,5 +19,5 @@ fi
 
 javac -Xlint:all,-options --release 17 -encoding UTF-8 -d "$work" \
   $(find "$tests/stubs" -name '*.java') "$tests/PagerMovesCheck.java" \
-  "$host/PeachScrollSteps.java" "$host/PeachContainerEvents.java"
+  "$host/PeachScrollSteps.java" "$host/PeachReports.java"
 java -cp "$work" dev.peach.core.PagerMovesCheck
