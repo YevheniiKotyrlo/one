@@ -3808,6 +3808,213 @@ static void calculateLayoutImpl(
   }
 }
 
+// whether a part of the container that a size was kept from went into the size's length along this dimension
+static bool tookPartOfContainer(
+    const yoga::Node* const node,
+    const CachedMeasurement& kept,
+    const Dimension dimension,
+    const float ownerLength,
+    const float ownerWidth) {
+  const auto& style = node->style();
+  const auto direction = node->getLayout().direction();
+  const FloatOptional length{dimension == Dimension::Width ? kept.computedWidth : kept.computedHeight};
+  return (style.minDimension(dimension).isRelative() &&
+          node->resolvedMinDimension(direction, dimension, ownerLength, ownerWidth) >= length) ||
+      (style.maxDimension(dimension).isRelative() &&
+       node->resolvedMaxDimension(direction, dimension, ownerLength, ownerWidth) <= length);
+}
+
+static bool isWithinLimits(
+    const yoga::Node* const node,
+    const CachedMeasurement& kept,
+    const Dimension dimension,
+    const float ownerLength,
+    const float ownerWidth) {
+  const auto direction = node->getLayout().direction();
+  const FloatOptional length{dimension == Dimension::Width ? kept.computedWidth : kept.computedHeight};
+  return !(node->resolvedMinDimension(direction, dimension, ownerLength, ownerWidth) > length) &&
+      !(node->resolvedMaxDimension(direction, dimension, ownerLength, ownerWidth) < length);
+}
+
+// the room that a box in percent is given, and what of it is another part in each container. so a room is kept without the
+// margins, and that of a text and its size without its paddings, which leave its words as they are
+struct RoomInContainer {
+  float ownerWidth;
+  float ownerHeight;
+  float availableWidth;
+  float availableHeight;
+  float marginWidth = 0;
+  float marginHeight = 0;
+  float paddingWidth = 0;
+  float paddingHeight = 0;
+  bool isWithoutMargins = false;
+  bool isWithoutPaddings = false;
+  // the first size that fits the room but was taken in another container, and the first of the measured ones
+  const CachedMeasurement* refused = nullptr;
+  CachedMeasurement* refusedMeasurement = nullptr;
+
+  float keptWidth() const {
+    return availableWidth - marginWidth - paddingWidth;
+  }
+  float keptHeight() const {
+    return availableHeight - marginHeight - paddingHeight;
+  }
+};
+
+static void setEdgesInContainer(yoga::Node* const node, const float ownerWidth) {
+  auto& layout = node->getLayout();
+  const auto& style = node->style();
+  const auto direction = layout.direction();
+  const auto set = [&](const FlexDirection axis, const PhysicalEdge start, const PhysicalEdge end) {
+    layout.setMargin(start, style.computeInlineStartMargin(axis, direction, ownerWidth));
+    layout.setMargin(end, style.computeInlineEndMargin(axis, direction, ownerWidth));
+    layout.setPadding(start, style.computeInlineStartPadding(axis, direction, ownerWidth));
+    layout.setPadding(end, style.computeInlineEndPadding(axis, direction, ownerWidth));
+  };
+  if (direction == Direction::RTL) set(FlexDirection::RowReverse, PhysicalEdge::Right, PhysicalEdge::Left);
+  else set(FlexDirection::Row, PhysicalEdge::Left, PhysicalEdge::Right);
+  set(FlexDirection::Column, PhysicalEdge::Top, PhysicalEdge::Bottom);
+  layout.edgesOwnerWidth = ownerWidth;
+}
+
+static RoomInContainer roomInContainer(
+    yoga::Node* const node,
+    const float availableWidth,
+    const float availableHeight,
+    const float ownerWidth,
+    const float ownerHeight,
+    const bool isChanged) {
+  const auto& layout = node->getLayout();
+  const bool isSameContainer = layout.edgesOwnerWidth == ownerWidth ||
+      (yoga::isUndefined(layout.edgesOwnerWidth) && yoga::isUndefined(ownerWidth));
+  if (isChanged || !isSameContainer) setEdgesInContainer(node, ownerWidth);
+  RoomInContainer room{ownerWidth, ownerHeight, availableWidth, availableHeight};
+  // an absolute box is laid out again in the room that is kept of it, which is its container's own
+  if (node->style().positionType() == PositionType::Absolute) return room;
+  room.isWithoutMargins = true;
+  room.marginWidth = layout.margin(PhysicalEdge::Left) + layout.margin(PhysicalEdge::Right);
+  room.marginHeight = layout.margin(PhysicalEdge::Top) + layout.margin(PhysicalEdge::Bottom);
+  room.isWithoutPaddings = node->hasMeasureFunc() && !node->style().hasLimits();
+  if (room.isWithoutPaddings) {
+    room.paddingWidth = layout.padding(PhysicalEdge::Left) + layout.padding(PhysicalEdge::Right);
+    room.paddingHeight = layout.padding(PhysicalEdge::Top) + layout.padding(PhysicalEdge::Bottom);
+  }
+  return room;
+}
+
+// whether a size kept of a box in percent is the one that it has in a container of this width
+static bool hasWidthOfContainer(const yoga::Node* const node, const CachedMeasurement& kept, const float ownerWidth) {
+  const auto tookPartOf = [&](const float width) {
+    return node->style().hasRelativePadding() || tookPartOfContainer(node, kept, Dimension::Width, width, width);
+  };
+  switch (kept.ownerWidth) {
+    case ContainerLength::Any:
+      return true;
+    case ContainerLength::WithinLimits:
+      return isWithinLimits(node, kept, Dimension::Width, ownerWidth, ownerWidth);
+    case ContainerLength::Indefinite:
+      return yoga::isUndefined(ownerWidth) ||
+          (!tookPartOf(YGUndefined) && isWithinLimits(node, kept, Dimension::Width, ownerWidth, ownerWidth));
+    case ContainerLength::Last:
+      return !tookPartOf(node->getLayout().ownerWidth) &&
+          isWithinLimits(node, kept, Dimension::Width, ownerWidth, ownerWidth);
+    case ContainerLength::Former:
+      return false;
+  }
+  return false;
+}
+
+// whether it is the one that the box has in a container of this height. one taken before the container had a height
+// stands once it has one, as yoga takes no limit in percent of a height that comes of the content
+static bool hasHeightOfContainer(
+    const yoga::Node* const node,
+    const CachedMeasurement& kept,
+    const float ownerWidth,
+    const float ownerHeight) {
+  switch (kept.ownerHeight) {
+    case ContainerLength::Any:
+    case ContainerLength::Indefinite:
+      return true;
+    case ContainerLength::WithinLimits:
+      return isWithinLimits(node, kept, Dimension::Height, ownerHeight, ownerWidth);
+    case ContainerLength::Last:
+      return !tookPartOfContainer(node, kept, Dimension::Height, node->getLayout().ownerHeight, ownerWidth) &&
+          isWithinLimits(node, kept, Dimension::Height, ownerHeight, ownerWidth);
+    case ContainerLength::Former:
+      return false;
+  }
+  return false;
+}
+
+static bool standsInContainer(const yoga::Node* const node, CachedMeasurement& kept, RoomInContainer& room) {
+  const auto& layout = node->getLayout();
+  const auto isOfLast = [](const ContainerLength length, const float last, const float ownerLength) {
+    return length == ContainerLength::Any || (length == ContainerLength::Last && last == ownerLength);
+  };
+  if ((isOfLast(kept.ownerWidth, layout.ownerWidth, room.ownerWidth) ||
+       hasWidthOfContainer(node, kept, room.ownerWidth)) &&
+      (isOfLast(kept.ownerHeight, layout.ownerHeight, room.ownerHeight) ||
+       hasHeightOfContainer(node, kept, room.ownerWidth, room.ownerHeight))) {
+    return true;
+  }
+  if (!room.refused) room.refused = &kept;
+  if (!room.refusedMeasurement && &kept != &layout.cachedLayout) room.refusedMeasurement = &kept;
+  return false;
+}
+
+// tells the sizes kept of a box in percent that its container has another size than the last one
+static void enterContainer(yoga::Node* const node, const RoomInContainer& room) {
+  auto& layout = node->getLayout();
+  const auto eachKept = [&](const auto& tell) {
+    std::for_each(layout.cachedMeasurements.begin(), layout.cachedMeasurements.end(), tell);
+    tell(layout.cachedLayout);
+  };
+  const auto outdated = [](const bool tookPart) {
+    return tookPart ? ContainerLength::Former : ContainerLength::WithinLimits;
+  };
+  if (yoga::isDefined(room.ownerWidth) && layout.ownerWidth != room.ownerWidth) {
+    const float last = layout.ownerWidth;
+    const bool hasRelativePadding = node->style().hasRelativePadding();
+    eachKept([&](CachedMeasurement& each) {
+      if (each.ownerWidth != ContainerLength::Last) return;
+      each.ownerWidth =
+          outdated(hasRelativePadding || tookPartOfContainer(node, each, Dimension::Width, last, last));
+    });
+    layout.ownerWidth = room.ownerWidth;
+  }
+  if (yoga::isDefined(room.ownerHeight) && layout.ownerHeight != room.ownerHeight) {
+    const float last = layout.ownerHeight;
+    eachKept([&](CachedMeasurement& each) {
+      if (each.ownerHeight != ContainerLength::Last) return;
+      each.ownerHeight = outdated(tookPartOfContainer(node, each, Dimension::Height, last, room.ownerWidth));
+    });
+    layout.ownerHeight = room.ownerHeight;
+  }
+}
+
+// whether a size stands in no container any more. the one that is taken instead gets its place, as yoga forgets all of
+// them at once when it has no place left
+static bool isOutdated(const CachedMeasurement* const kept) {
+  return kept && (kept->ownerWidth == ContainerLength::Former || kept->ownerHeight == ContainerLength::Former);
+}
+
+static void keepInContainer(yoga::Node* const node, const RoomInContainer& room, CachedMeasurement& kept) {
+  kept.availableWidth = room.keptWidth();
+  kept.availableHeight = room.keptHeight();
+  if (room.isWithoutPaddings) {
+    // a size below zero is none, and rounding could leave that of an empty box there
+    kept.computedWidth = std::max(0.0f, kept.computedWidth - room.paddingWidth);
+    kept.computedHeight = std::max(0.0f, kept.computedHeight - room.paddingHeight);
+    kept.ownerWidth = kept.ownerHeight = ContainerLength::Any;
+    return;
+  }
+  const auto of = [](const float ownerLength) {
+    return yoga::isUndefined(ownerLength) ? ContainerLength::Indefinite : ContainerLength::Last;
+  };
+  kept.ownerWidth = of(room.ownerWidth);
+  kept.ownerHeight = node->style().hasRelativeLimits(Dimension::Height) ? of(room.ownerHeight) : ContainerLength::Any;
+}
+
 //
 // This is a wrapper around the calculateLayoutImpl function. It determines
 // whether the layout request is redundant and can be skipped.
@@ -3816,20 +4023,28 @@ static void calculateLayoutImpl(
 //  Input parameters are the same as calculateLayoutImpl (see above)
 //  Return parameter is true if layout was performed, false if skipped
 //
-bool calculateLayoutInternal(
+template <bool isInPercent>
+static bool layOut(
     yoga::Node* const node,
-    const float availableWidth,
-    const float availableHeight,
+    float availableWidth,
+    float availableHeight,
     const Direction ownerDirection,
     const SizingMode widthSizingMode,
     const SizingMode heightSizingMode,
     const float ownerWidth,
-    const float ownerHeight,
+    float ownerHeight,
     const bool performLayout,
     const LayoutPassReason reason,
     LayoutData& layoutMarkerData,
     uint32_t depth,
     const uint32_t generationCount) {
+  if constexpr (isInPercent) {
+    if (node->hasErrata(Errata::MinSizeUndefinedInsteadOfAuto)) {
+      return layOut<false>(
+          node, availableWidth, availableHeight, ownerDirection, widthSizingMode, heightSizingMode, ownerWidth, ownerHeight,
+          performLayout, reason, layoutMarkerData, depth, generationCount);
+    }
+  }
   LayoutResults* layout = &node->getLayout();
   if (const auto* external = node->externalLayout(); external &&
       (node->isDirty() || layout->zeroedForDisplayNone)) {
@@ -3850,6 +4065,14 @@ bool calculateLayoutInternal(
 
   CachedMeasurement* cachedResults = nullptr;
 
+  auto room = isInPercent
+      ? roomInContainer(node, availableWidth, availableHeight, ownerWidth, ownerHeight, needToVisitNode)
+      : RoomInContainer{};
+  if (isInPercent) {
+    availableWidth = room.keptWidth();
+    availableHeight = room.keptHeight();
+  }
+
   // Determine whether the results are already cached. We maintain a separate
   // cache for layouts and measurements. A layout operation modifies the
   // positions and dimensions for nodes in the subtree. The algorithm assumes
@@ -3860,9 +4083,9 @@ bool calculateLayoutInternal(
   // measurements if at all possible.
   if (node->hasMeasureFunc()) {
     const float marginAxisRow =
-        node->style().computeMarginForAxis(FlexDirection::Row, ownerWidth);
+        isInPercent && room.isWithoutMargins ? 0 : node->style().computeMarginForAxis(FlexDirection::Row, ownerWidth);
     const float marginAxisColumn =
-        node->style().computeMarginForAxis(FlexDirection::Column, ownerWidth);
+        isInPercent && room.isWithoutMargins ? 0 : node->style().computeMarginForAxis(FlexDirection::Column, ownerWidth);
 
     // First, try to use the layout cache.
     if (canUseCachedMeasurement(
@@ -3878,7 +4101,8 @@ bool calculateLayoutInternal(
             layout->cachedLayout.computedHeight,
             marginAxisRow,
             marginAxisColumn,
-            node->getConfig())) {
+            node->getConfig()) &&
+        (!isInPercent || standsInContainer(node, layout->cachedLayout, room))) {
       cachedResults = &layout->cachedLayout;
     } else {
       // Try to use the measurement cache.
@@ -3896,7 +4120,8 @@ bool calculateLayoutInternal(
                 layout->cachedMeasurements[i].computedHeight,
                 marginAxisRow,
                 marginAxisColumn,
-                node->getConfig())) {
+                node->getConfig()) &&
+            (!isInPercent || standsInContainer(node, layout->cachedMeasurements[i], room))) {
           cachedResults = &layout->cachedMeasurements[i];
           break;
         }
@@ -3908,7 +4133,8 @@ bool calculateLayoutInternal(
         yoga::inexactEquals(
             layout->cachedLayout.availableHeight, availableHeight) &&
         layout->cachedLayout.widthSizingMode == widthSizingMode &&
-        layout->cachedLayout.heightSizingMode == heightSizingMode) {
+        layout->cachedLayout.heightSizingMode == heightSizingMode &&
+        (!isInPercent || standsInContainer(node, layout->cachedLayout, room))) {
       cachedResults = &layout->cachedLayout;
     }
   } else {
@@ -3919,13 +4145,16 @@ bool calculateLayoutInternal(
           !yoga::inexactEquals(entry.availableWidth, availableWidth)) {
         continue;
       }
-      if (yoga::inexactEquals(entry.availableHeight, availableHeight) ||
-          (naturalHeightRoot && widthSizingMode == SizingMode::StretchFit &&
-           heightSizingMode == SizingMode::FitContent &&
-           entry.computedHeight +
-                   node->style().computeMarginForAxis(FlexDirection::Column, ownerWidth) <
-               std::min(entry.availableHeight, availableHeight) &&
-           sharesNaturalHeight(node))) {
+      if ((yoga::inexactEquals(entry.availableHeight, availableHeight) ||
+           (naturalHeightRoot && widthSizingMode == SizingMode::StretchFit &&
+            heightSizingMode == SizingMode::FitContent &&
+            entry.computedHeight +
+                    (isInPercent && room.isWithoutMargins
+                         ? 0
+                         : node->style().computeMarginForAxis(FlexDirection::Column, ownerWidth)) <
+                std::min(entry.availableHeight, availableHeight) &&
+            sharesNaturalHeight(node))) &&
+          (!isInPercent || standsInContainer(node, entry, room))) {
         cachedResults = &entry;
         break;
       }
@@ -3937,10 +4166,24 @@ bool calculateLayoutInternal(
         Dimension::Width, cachedResults->computedWidth);
     layout->setMeasuredDimension(
         Dimension::Height, cachedResults->computedHeight);
+    if (isInPercent) {
+      layout->setMeasuredDimension(Dimension::Width, cachedResults->computedWidth + room.paddingWidth);
+      layout->setMeasuredDimension(Dimension::Height, cachedResults->computedHeight + room.paddingHeight);
+    }
 
     (performLayout ? layoutMarkerData.cachedLayouts
                    : layoutMarkerData.cachedMeasures) += 1;
   } else {
+    if (isInPercent) {
+      availableWidth = room.availableWidth;
+      availableHeight = room.availableHeight;
+      // yoga takes a limit of the height in percent of the room, even in a container as high as its content. a size
+      // taken before that container had a height is without the limit, and stays so where only the width is another
+      const auto* const container = node->getOwner();
+      if (room.refused && room.refused->ownerHeight == ContainerLength::Indefinite && container && container->style().dimension(Dimension::Height).isAuto()) {
+        room.ownerHeight = ownerHeight = YGUndefined;
+      }
+    }
     calculateLayoutImpl(
         node,
         availableWidth,
@@ -3969,8 +4212,12 @@ bool calculateLayoutInternal(
           layoutMarkerData.maxMeasureCache,
           layout->nextCachedMeasurementsIndex + 1u);
 
-      if (layout->nextCachedMeasurementsIndex ==
-          LayoutResults::MaxCachedMeasurements) {
+      if (isInPercent) enterContainer(node, room);
+      const bool takesPlaceOfRefused = isInPercent && isOutdated(room.refusedMeasurement);
+
+      if (!takesPlaceOfRefused &&
+          layout->nextCachedMeasurementsIndex ==
+              LayoutResults::MaxCachedMeasurements) {
         layout->nextCachedMeasurementsIndex = 0;
       }
 
@@ -3978,6 +4225,8 @@ bool calculateLayoutInternal(
       if (performLayout) {
         // Use the single layout cache entry.
         newCacheEntry = &layout->cachedLayout;
+      } else if (takesPlaceOfRefused) {
+        newCacheEntry = room.refusedMeasurement;
       } else {
         // Allocate a new measurement cache entry.
         newCacheEntry =
@@ -3993,6 +4242,7 @@ bool calculateLayoutInternal(
           layout->measuredDimension(Dimension::Width);
       newCacheEntry->computedHeight =
           layout->measuredDimension(Dimension::Height);
+      if (isInPercent) keepInContainer(node, room, *newCacheEntry);
     }
   }
 
@@ -4023,6 +4273,27 @@ bool calculateLayoutInternal(
   Event::publish<Event::NodeLayout>(node, {layoutType});
 
   return (needToVisitNode || cachedResults == nullptr);
+}
+
+// told apart before anything is set up for either, a box without percentages is laid out as if there were none
+[[gnu::noinline]] bool calculateLayoutInternal(
+    yoga::Node* const node,
+    const float availableWidth,
+    const float availableHeight,
+    const Direction ownerDirection,
+    const SizingMode widthSizingMode,
+    const SizingMode heightSizingMode,
+    const float ownerWidth,
+    const float ownerHeight,
+    const bool performLayout,
+    const LayoutPassReason reason,
+    LayoutData& layoutMarkerData,
+    uint32_t depth,
+    const uint32_t generationCount) {
+  const auto layOutBox = node->style().mayBeSizedByContainer() ? layOut<true> : layOut<false>;
+  return layOutBox(
+      node, availableWidth, availableHeight, ownerDirection, widthSizingMode, heightSizingMode, ownerWidth, ownerHeight,
+      performLayout, reason, layoutMarkerData, depth, generationCount);
 }
 
 // the block or the grid that a flex container stands in has found its width with the limits on it

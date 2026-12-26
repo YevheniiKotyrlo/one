@@ -43,8 +43,6 @@ struct LayoutResults {
     std::array<FloatOptional, 2> max{};
     bool operator==(const ContentLimits&) const = default;
   } contentLimits;
-  // while a box's content is measured, no limit of its own holds it
-  bool ignoresLimits = false;
 
   // the least width, the least height and the whole width of a box's content
   struct ContentMeasurement {
@@ -65,8 +63,15 @@ struct LayoutResults {
   uint32_t configVersion = 0;
   Direction lastOwnerDirection = Direction::Inherit;
   bool zeroedForDisplayNone = false;
+  // while a box's content is measured, no limit of its own holds it
+  bool ignoresLimits = false;
 
-  uint32_t nextCachedMeasurementsIndex = 0;
+  uint8_t nextCachedMeasurementsIndex = 0;
+  // the last definite width and height of the container that this box was measured in
+  float ownerWidth = YGUndefined;
+  float ownerHeight = YGUndefined;
+  // the width of the container that the margins and the paddings of a box in percent are taken of
+  float edgesOwnerWidth = YGUndefined;
   std::array<CachedMeasurement, MaxCachedMeasurements> cachedMeasurements = {};
 
   CachedMeasurement cachedLayout{};
