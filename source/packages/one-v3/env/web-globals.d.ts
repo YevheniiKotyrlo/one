@@ -460,11 +460,6 @@ interface MessagePortEventMap extends MessageEventTargetEventMap {
   "messageerror": MessageEvent;
 }
 type NamedCurve = string;
-interface Navigator {
-  readonly hardwareConcurrency: number;
-  readonly platform: string;
-  readonly userAgent: string;
-}
 interface Pbkdf2Params extends Algorithm {
   hash: HashAlgorithmIdentifier;
   iterations: number;

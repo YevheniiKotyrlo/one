@@ -15,6 +15,7 @@ import {
 } from './emit-app-types'
 import { generateCapabilities } from './generate-capabilities'
 import { oxcVendorPath, packOxc } from './pack-oxc'
+import { checkPortableDomTypes } from './portable-dom-types'
 import { copyVendorLicenses } from './vendor-licenses'
 
 const repo = resolve(import.meta.dir, '../../..')
@@ -56,6 +57,7 @@ export async function stageWebPackage(
       'expected a description and an Overview before the layers section in docs/README.md',
     )
   generateCapabilities(true)
+  await checkPortableDomTypes()
   const dist = join(stage, 'dist-lib')
   const readManifest = (dir: string) => Bun.file(join(dir, 'package.json')).json()
   const sourcePackages = [
