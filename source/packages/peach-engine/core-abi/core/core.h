@@ -254,7 +254,7 @@ struct Surface {
   std::unordered_set<int32_t> recycledImages;
   std::vector<int32_t> cssTextPaint;
   bool drawnEffects = false; // a mounted android scroller holds an effect its views cannot draw
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(PEACH_MOUNT_CHANGES)
   // by slot, what changed since the android mount last read the tree
   std::vector<uint8_t> mountChanges;
   std::vector<int32_t> mountChangedSlots;

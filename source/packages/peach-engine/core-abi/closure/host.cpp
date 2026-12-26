@@ -34,6 +34,7 @@ extern "C" double peach_host_invoke(const char* name, const double*, int) {
 #include "../mount/stream.h"
 #include "../peach_core_layers.h"
 #include "../peach_core_mount.h"
+#include "../../native/core/peach_core_scroll.h"
 #include "../../native/core/style/cascade/document.h"
 #include <unordered_set>
 #include "../../native/core/style/cascade/rule_set.h"
@@ -591,6 +592,7 @@ static void contract() {
 
   // android view culling keeps positioned children inside display: contents / zero-height boxes
   // and position: fixed bars inside far-down footers, while still culling far positioned boxes (#1659)
+  // and far rows whose positioned label is painted past their scroller
   {
     peach_core* cullCore = nullptr;
     check(peach_core_create(nullptr, &cullCore) == PEACH_OK);
@@ -618,39 +620,62 @@ static void contract() {
       check(peach_txn_css_element(cullTxn, node, record.data(), record.size()) == PEACH_OK);
     };
     peach_node root, main, teal, contentsDiv, purple, zeroDiv, zeroCard, spacer,
-        footer, farInner, fixedBar, fixedText, farWrap, farCard;
+        footer, tail, farDiv, farInner, fixedBar, fixedText, farWrap, farCard, nearRow, nearLabel, farRow, farLabel,
+        nested, nestedGap, carrier, carried, carriedLabel, nestedEnd;
     for (auto* n : {&root, &main, &teal, &contentsDiv, &purple, &zeroDiv, &zeroCard, &spacer,
-                    &footer, &farInner, &fixedBar, &farWrap, &farCard})
+                    &footer, &tail, &farDiv, &farInner, &fixedBar, &farWrap, &farCard, &nearRow, &nearLabel, &farRow, &farLabel,
+                    &nested, &nestedGap, &carrier, &carried, &carriedLabel, &nestedEnd})
       check(peach_txn_create(cullTxn, PEACH_NODE_BOX, n) == PEACH_OK);
     check(peach_txn_create(cullTxn, PEACH_NODE_TEXT, &fixedText) == PEACH_OK);
     check(peach_surface_set_root(cullCore, cullSurface, root) == PEACH_OK);
     check(peach_txn_insert(cullTxn, root, main, PEACH_NODE_NONE) == PEACH_OK);
-    for (auto child : {teal, contentsDiv, zeroDiv, spacer, footer, farWrap})
+    check(peach_scroll_host(cullCore, cullSurface, PEACH_SCROLL_HOST_PLATFORM) == PEACH_OK);
+    for (auto child : {teal, contentsDiv, zeroDiv, nearRow, nested, spacer, footer, tail, farWrap, farRow})
       check(peach_txn_insert(cullTxn, main, child, PEACH_NODE_NONE) == PEACH_OK);
     check(peach_txn_insert(cullTxn, contentsDiv, purple, PEACH_NODE_NONE) == PEACH_OK);
     check(peach_txn_insert(cullTxn, zeroDiv, zeroCard, PEACH_NODE_NONE) == PEACH_OK);
-    check(peach_txn_insert(cullTxn, footer, farInner, PEACH_NODE_NONE) == PEACH_OK);
-    check(peach_txn_insert(cullTxn, footer, fixedBar, PEACH_NODE_NONE) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, footer, farDiv, PEACH_NODE_NONE) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, farDiv, farInner, PEACH_NODE_NONE) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, farDiv, fixedBar, PEACH_NODE_NONE) == PEACH_OK);
     check(peach_txn_insert(cullTxn, fixedBar, fixedText, PEACH_NODE_NONE) == PEACH_OK);
     check(peach_txn_insert(cullTxn, farWrap, farCard, PEACH_NODE_NONE) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, nearRow, nearLabel, PEACH_NODE_NONE) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, farRow, farLabel, PEACH_NODE_NONE) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, nested, nestedGap, PEACH_NODE_NONE) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, nested, carrier, PEACH_NODE_NONE) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, nested, nestedEnd, PEACH_NODE_NONE) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, carrier, carried, PEACH_NODE_NONE) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, carried, carriedLabel, PEACH_NODE_NONE) == PEACH_OK);
     writeCss(root, {{"display", "block"}, {"width", "360px"}, {"height", "640px"}}, "div");
-    writeCss(main, {{"display", "block"}, {"width", "360px"}, {"height", "400px"},
-        {"overflow-y", "auto"}, {"padding", "48px 24px"}}, "main");
+    const Styles mainStyle{{"display", "block"}, {"width", "360px"}, {"height", "400px"},
+        {"overflow-y", "auto"}, {"padding", "48px 24px"}};
+    writeCss(main, mainStyle, "main");
     writeCss(teal, {{"display", "block"}, {"height", "48px"}, {"position", "relative"}}, "div");
     writeCss(contentsDiv, {{"display", "contents"}}, "div");
     writeCss(purple, {{"display", "block"}, {"height", "48px"}, {"position", "relative"}}, "div");
     writeCss(zeroDiv, {{"display", "block"}, {"height", "0px"}}, "div");
     writeCss(zeroCard, {{"display", "block"}, {"height", "48px"}, {"position", "relative"}}, "div");
-    writeCss(spacer, {{"display", "block"}, {"height", "3000px"}}, "p");
+    for (auto room : {spacer, tail}) writeCss(room, {{"display", "block"}, {"height", "1500px"}}, "p");
     writeCss(footer, {{"display", "block"}, {"height", "40px"}}, "footer");
+    writeCss(farDiv, {{"display", "block"}}, "div");
     writeCss(farInner, {{"display", "block"}, {"height", "20px"}}, "div");
-    // fixed below main's 400px scroll box to verify hoisted sight escapes the scroll clip too
+    // fixed below main's 400px scroll box, within what it mounts ahead
     writeCss(fixedBar, {{"display", "block"}, {"position", "fixed"}, {"bottom", "24px"},
         {"left", "24px"}, {"right", "24px"}, {"height", "48px"}}, "div");
     writeCss(fixedText, {}, "#text");
     check(peach_txn_set_text(cullTxn, fixedText, "Fixed bar", 9) == PEACH_OK);
     writeCss(farWrap, {{"display", "block"}, {"height", "0px"}}, "div");
     writeCss(farCard, {{"display", "block"}, {"height", "48px"}, {"position", "relative"}}, "div");
+    for (auto row : {nearRow, farRow}) writeCss(row, {{"display", "block"}, {"height", "40px"}}, "div");
+    for (auto label : {nearLabel, farLabel})
+      writeCss(label, {{"display", "block"}, {"position", "absolute"}, {"width", "1px"}, {"height", "1px"}}, "span");
+    // a label painted in a box that is itself painted past two scrollers
+    writeCss(nested, {{"display", "block"}, {"height", "100px"}, {"overflow-y", "auto"}}, "div");
+    writeCss(nestedGap, {{"display", "block"}, {"height", "600px"}}, "div");
+    writeCss(carrier, {{"display", "block"}, {"position", "absolute"}, {"opacity", "0.9"}, {"width", "40px"}, {"height", "20px"}}, "div");
+    writeCss(carried, {{"display", "block"}}, "div");
+    writeCss(carriedLabel, {{"display", "block"}, {"position", "absolute"}, {"width", "1px"}, {"height", "1px"}}, "span");
+    writeCss(nestedEnd, {{"display", "block"}, {"height", "200px"}}, "div");
     check(peach_txn_commit(cullTxn) == PEACH_OK);
     check(peach_core_frame(cullCore, cullSurface, 0) == PEACH_OK);
     const auto noopPeers = [](void*, const peach_layer_peer*, size_t) {};
@@ -673,6 +698,8 @@ static void contract() {
     check(!visited.contains(farInner));
     check(!visited.contains(farWrap));
     check(!visited.contains(farCard));
+    check(visited.contains(nearRow) && visited.contains(nearLabel));
+    check(!visited.contains(farRow));
     {
       const peach_core_impl::SurfaceScope scope(cullCore, cullSurface);
       check(!peach_core_impl::layersOutOfSight(cullCore, peach_core_impl::slotOf(cullCore, purple)));
@@ -680,6 +707,48 @@ static void contract() {
       check(!peach_core_impl::layersOutOfSight(cullCore, peach_core_impl::slotOf(cullCore, fixedText)));
       check(peach_core_impl::layersOutOfSight(cullCore, peach_core_impl::slotOf(cullCore, farCard)));
     }
+    const auto walk = [&] {
+      check(peach_layers_read(cullCore, cullSurface, nullptr, nullptr, noopPeers) == PEACH_OK);
+      visited.clear();
+      check(peach_core_impl::readMount(cullCore, cullSurface, visitNode, &walkState, false, false, nullptr, skipNode) == PEACH_OK);
+    };
+    const auto scrollTo = [&](double y, double time, peach_node scroller = PEACH_NODE_NONE) {
+      check(peach_scroll_report(cullCore, cullSurface, scroller ? scroller : main, PEACH_SCROLL_MOVED, 0, y, 0, 0, time,
+          PEACH_SCROLL_USER) == PEACH_OK);
+      walk();
+    };
+    check(!visited.contains(carrier) && !visited.contains(carriedLabel));
+    scrollTo(600, 1, nested);
+    check(visited.contains(carrier) && visited.contains(carriedLabel));
+    scrollTo(0, 2, nested);
+    check(!visited.contains(carrier) && !visited.contains(carriedLabel));
+    // a positioned scroller paints the labels itself, and the boxes are as near as before
+    double frameTime = 3;
+    for (const bool positioned : {true, false}) {
+      check(peach_txn_begin(cullCore, cullSurface, &cullTxn) == PEACH_OK);
+      Styles style = mainStyle;
+      if (positioned) style.emplace_back("position", "relative");
+      writeCss(main, style, "main");
+      check(peach_txn_commit(cullTxn) == PEACH_OK);
+      check(peach_core_frame(cullCore, cullSurface, frameTime++) == PEACH_OK);
+      walk();
+      check(visited.contains(nearRow) && visited.contains(nearLabel) && visited.contains(purple));
+      check(!visited.contains(farRow) && !visited.contains(farInner));
+    }
+    // the box kept for the fixed bar comes near itself, and is read again for what stands beside that bar
+    auto& mountChanges = cullCore->active->mountChanges;
+    std::ranges::fill(mountChanges, uint8_t(0));
+    scrollTo(1000, 5);
+    check(mountChanges[peach_core_impl::slotOf(cullCore, farDiv)] & peach_core_impl::kMountSelf);
+    scrollTo(1400, 6);
+    check(visited.contains(farInner));
+    // the labelled rows trade places, and the fixed bar leaves with the page, as its view does
+    scrollTo(2800, 7);
+    check(visited.contains(farRow) && visited.contains(farLabel));
+    check(!visited.contains(nearRow) && !visited.contains(fixedBar));
+    scrollTo(0, 8);
+    check(visited.contains(fixedBar) && visited.contains(nearRow) && visited.contains(nearLabel));
+    check(!visited.contains(farInner) && !visited.contains(farRow));
     // removing the fixed bar lets the far footer return to culled state
     check(peach_txn_begin(cullCore, cullSurface, &cullTxn) == PEACH_OK);
     check(peach_txn_remove(cullTxn, fixedBar) == PEACH_OK);
