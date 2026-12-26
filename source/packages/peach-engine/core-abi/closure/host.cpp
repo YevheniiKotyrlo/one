@@ -668,6 +668,84 @@ static void contract() {
     check(visited.contains(purple));
     peach_core_destroy(cullCore);
   }
+
+  // a row leaves with a control that stays in its frame, but for those that tab reaches next from the focus
+  {
+    using Fact = peach_core_impl::LayerPlatformFact;
+    size_t frames = 0;
+    peach_host_services services{};
+    services.user = &frames;
+    services.request_frame = [](void* user, peach_surface) { ++*static_cast<size_t*>(user); };
+    peach_core* listCore = nullptr;
+    check(peach_core_create(&services, &listCore) == PEACH_OK);
+    peach_surface listSurface;
+    peach_device listDevice{};
+    listDevice.personality = PEACH_PERSONALITY_IOS;
+    listDevice.width = 360; listDevice.height = 640; listDevice.scale = 2;
+    check(peach_surface_create(listCore, &listDevice, &listSurface) == PEACH_OK);
+    check(peach_txn_begin(listCore, listSurface, &txn) == PEACH_OK);
+    const auto page = cssNode(PEACH_NODE_BOX, PEACH_NODE_NONE, {{"display", "block"}, {"width", "360px"}, {"height", "640px"}});
+    check(peach_surface_set_root(listCore, listSurface, page) == PEACH_OK);
+    const auto list = cssNode(PEACH_NODE_BOX, page, {{"display", "block"}, {"height", "400px"}, {"overflow-y", "auto"}});
+    std::vector<peach_node> rows, controls;
+    for (int at = 0; at < 60; ++at) {
+      rows.push_back(cssNode(PEACH_NODE_BOX, list, {{"display", "block"}, {"height", "40px"}}));
+      controls.push_back(cssNode(PEACH_NODE_BOX, rows.back(), {{"display", "block"}, {"height", "20px"}}));
+      const peach_focus_record record{PEACH_FOCUS_FOCUSABLE, 0};
+      check(peach_txn_set_focus(txn, controls.back(), &record) == PEACH_OK);
+    }
+    check(peach_txn_commit(txn) == PEACH_OK);
+    double time = 0;
+    const auto mounted = [&] {
+      check(peach_core_frame(listCore, listSurface, time += 16) == PEACH_OK);
+      check(peach_layers_read(listCore, listSurface, nullptr, nullptr,
+          [](void*, const peach_layer_peer*, size_t) {}) == PEACH_OK);
+      std::unordered_set<peach_node> nodes;
+      struct Walk { peach_core* core; std::unordered_set<peach_node>* nodes; } walk{listCore, &nodes};
+      check(peach_core_impl::readMount(listCore, listSurface,
+          [](void* user, const peach_mount_node* node) { static_cast<Walk*>(user)->nodes->insert(node->node); },
+          &walk, false, false, nullptr, [](void* user, int slot, const peach_damage::Damage& sight) {
+            auto* core = static_cast<Walk*>(user)->core;
+            return peach_core_impl::layersNodeFar(core, slot) || !peach_core_impl::layersInSight(core, slot, sight);
+          }) == PEACH_OK);
+      std::vector<int> far;
+      for (int at = 0; at < 60; ++at) {
+        check(nodes.contains(rows[at]) == nodes.contains(controls[at]));
+        if (at >= 25 && nodes.contains(controls[at])) far.push_back(at);
+      }
+      check(nodes.contains(controls[0]));
+      return far;
+    };
+    const auto focus = [&](int at) {
+      const size_t before = frames;
+      check(peach_focus_set(listCore, listSurface, controls[at], PEACH_FOCUS_ORIGIN_NATIVE, nullptr) == PEACH_OK);
+      return frames - before;
+    };
+    check(mounted().empty());
+    // a page that holds no such control is asked for no frame
+    check(focus(0) == 0);
+    for (const auto node : controls) peach_core_impl::layersSetPlatformFact(listCore, node, Fact::attachment, true);
+    check(mounted().size() == 35);
+    for (int at = 0; at < 60; ++at) {
+      peach_core_impl::layersSetPlatformFact(listCore, controls[at], Fact::framed, true);
+      peach_core_impl::layersSetPlatformFact(listCore, controls[at], at % 10 ? Fact::control : Fact::field, true);
+    }
+    // from the first the last of each kind comes before
+    check(mounted() == std::vector{50, 59});
+    check(focus(35) == 1);
+    check(mounted() == std::vector{30, 34, 35, 36, 40});
+    // one that is gone or takes no focus is passed
+    check(peach_txn_begin(listCore, listSurface, &txn) == PEACH_OK);
+    const peach_focus_record passed{PEACH_FOCUS_FOCUSABLE, -1};
+    check(peach_txn_set_focus(txn, controls[36], &passed) == PEACH_OK);
+    cssStyle(controls[34], {{"display", "none"}});
+    check(peach_txn_commit(txn) == PEACH_OK);
+    check(mounted() == std::vector{30, 33, 35, 37, 40});
+    for (const auto node : controls) for (const auto fact : {Fact::field, Fact::control, Fact::framed, Fact::attachment})
+      peach_core_impl::layersSetPlatformFact(listCore, node, fact, false);
+    check(mounted().empty());
+    peach_core_destroy(listCore);
+  }
 }
 
 int main(int argc, char** argv) {
