@@ -690,6 +690,44 @@ static void contract() {
     check(peach_core_impl::readMount(cullCore, cullSurface, visitNode, &walkState, false, false, nullptr, skipNode) == PEACH_OK);
     check(!visited.contains(footer));
     check(visited.contains(purple));
+    // the host fills a background color by itself, up to the edges its background-clip leaves
+    peach_node clipped;
+    check(peach_txn_begin(cullCore, cullSurface, &cullTxn) == PEACH_OK);
+    check(peach_txn_create(cullTxn, PEACH_NODE_BOX, &clipped) == PEACH_OK);
+    check(peach_txn_insert(cullTxn, main, clipped, teal) == PEACH_OK);
+    check(peach_txn_commit(cullTxn) == PEACH_OK);
+    double paintTime = 17;
+    struct Background { std::optional<std::array<double, 4>> edges; uint64_t revision = 0; };
+    const auto background = [&](std::string_view clip, std::string_view padding, std::string_view color) {
+      check(peach_txn_begin(cullCore, cullSurface, &cullTxn) == PEACH_OK);
+      writeCss(clipped, {{"display", "block"}, {"width", "100px"}, {"height", "60px"}, {"padding", padding},
+          {"border", "4px solid black"}, {"background-clip", clip}, {"background-color", color}}, "div");
+      check(peach_txn_commit(cullTxn) == PEACH_OK);
+      check(peach_core_frame(cullCore, cullSurface, paintTime++) == PEACH_OK);
+      Background result;
+      struct Reading { peach_node node; uint64_t revision; } reading{clipped, 0};
+      check(peach_core_impl::readMount(cullCore, cullSurface, [](void* user, const peach_mount_node* node) {
+        auto& reading = *static_cast<Reading*>(user);
+        if (node->node == reading.node) reading.revision = node->background_revision;
+      }, &reading, false, false, nullptr, nullptr) == PEACH_OK);
+      result.revision = reading.revision;
+      const peach_core_impl::SurfaceScope scope(cullCore, cullSurface);
+      result.edges = peach_core_impl::layersFillInsets(cullCore, peach_core_impl::slotOf(cullCore, clipped));
+      return result;
+    };
+    // as parts of a box 88 px high and 128 px wide
+    const auto leaves = [](const Background& of, double edge) {
+      return of.edges && std::abs((*of.edges)[0] - edge / 88) < 1e-9 && std::abs((*of.edges)[1] - edge / 128) < 1e-9 &&
+          std::abs((*of.edges)[2] - edge / 88) < 1e-9 && std::abs((*of.edges)[3] - edge / 128) < 1e-9;
+    };
+    check(!background("border-box", "10px", "red").edges);
+    const auto toPadding = background("padding-box", "10px", "red");
+    check(leaves(toPadding, 4));
+    const auto toContent = background("content-box", "10px", "red");
+    check(leaves(toContent, 14) && toContent.revision != toPadding.revision);
+    // another color keeps the background the host has, other edges do not
+    check(background("content-box", "10px", "blue").revision == toContent.revision);
+    check(background("content-box", "9px 11px", "blue").revision != toContent.revision);
     peach_core_destroy(cullCore);
   }
 }
