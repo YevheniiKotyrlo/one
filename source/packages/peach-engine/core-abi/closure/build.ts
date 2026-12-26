@@ -1013,6 +1013,8 @@ const flags = [
   // tiers 1 and 2 render the browser's text, so light lays out no inline boxes
   ...(light ? ['-DPEACH_NO_INLINE_LAYOUT', '-DPEACH_NO_CSS_CASCADE'] : []),
   ...(wasm && app !== 'abi' ? ['-DPEACH_STANDALONE_WASM_LISTS'] : []),
+  // the contract reads what the android mount would (closure/host.cpp)
+  ...(nativeAbi ? ['-DPEACH_MOUNT_CHANGES'] : []),
   '-fno-exceptions',
   '-fno-rtti',
   '-ffunction-sections',
