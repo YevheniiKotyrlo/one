@@ -171,6 +171,29 @@ constexpr std::array safeAreaEventFields{
     "insetTop", "insetRight", "insetBottom", "insetLeft",
     "frameX", "frameY", "frameWidth", "frameHeight"};
 
+// a java array's bytes for as long as anything reads them, on any thread. art copies no large array for this
+struct ArrayBytes {
+  JavaVM* vm = nullptr;
+  jbyteArray array;
+  jbyte* bytes;
+
+  ArrayBytes(JNIEnv* env, jbyteArray source)
+      : array(static_cast<jbyteArray>(env->NewGlobalRef(source))), bytes(env->GetByteArrayElements(array, nullptr)) {
+    env->GetJavaVM(&vm);
+  }
+  ArrayBytes(const ArrayBytes&) = delete;
+  ArrayBytes& operator=(const ArrayBytes&) = delete;
+
+  ~ArrayBytes() {
+    JNIEnv* thread = nullptr;
+    const auto state = vm->GetEnv(reinterpret_cast<void**>(&thread), JNI_VERSION_1_6);
+    if (state != JNI_OK && vm->AttachCurrentThread(&thread, nullptr) != JNI_OK) return;
+    if (bytes) thread->ReleaseByteArrayElements(array, bytes, JNI_ABORT);
+    thread->DeleteGlobalRef(array);
+    if (state == JNI_EDETACHED) vm->DetachCurrentThread();
+  }
+};
+
 struct SafeArea {
   std::array<double, safeAreaFields.size()> metrics{};
   std::array<peach_value, safeAreaFields.size()> values{};
@@ -210,7 +233,7 @@ struct Runtime {
   jobject host = nullptr;
   // started by a background job, before any activity attached a window
   bool headless = false;
-  jmethodID scheduleDisplay = nullptr, publish = nullptr, loadImage = nullptr;
+  jmethodID scheduleDisplay = nullptr, publish = nullptr, loadImage = nullptr, cancelImage = nullptr;
   jmethodID stepFrameScroll = nullptr, finishDisplayFrame = nullptr;
   jmethodID platformAttachments = nullptr;
   jmethodID pagerPageOffset = nullptr;
@@ -1086,12 +1109,17 @@ struct Runtime {
     services.load_resource = [](void* user, peach_resource resource, const char* url, size_t length) {
       auto& runtime = *static_cast<Runtime*>(user);
       if (!runtime.activity) return;
-      const auto description = runtime.env->NewStringUTF(std::string(url, length).c_str());
-      runtime.env->CallVoidMethod(runtime.activity, runtime.loadImage, resource, description);
-      runtime.env->DeleteLocalRef(description);
+      const auto address = runtime.env->NewByteArray(static_cast<jsize>(length));
+      runtime.env->SetByteArrayRegion(address, 0, static_cast<jsize>(length), reinterpret_cast<const jbyte*>(url));
+      runtime.env->CallVoidMethod(runtime.activity, runtime.loadImage, resource, address);
+      runtime.env->DeleteLocalRef(address);
     };
     if (peach_core_create(&services, &core) != PEACH_OK) return false;
     attachCoreCalls();
+    peach_core_resource_canceller(core, [](void* user, peach_resource resource) {
+      auto& runtime = *static_cast<Runtime*>(user);
+      if (runtime.activity) runtime.env->CallVoidMethod(runtime.activity, runtime.cancelImage, resource);
+    }, this);
     peach_paint_set_constrained_memory(1);
     peach_core_impl::painterUseAndroidFonts(core);
     peach_css_set_reduced_motion(core, reducedMotion);
@@ -2440,7 +2468,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_peach_core_PeachActivity_attach(
     runtime.pagerPageOffset = env->GetMethodID(type, "pagerPageOffset", "(J)[D");
     runtime.measureWindow = env->GetMethodID(type, "measureWindow", "(J)[D");
     runtime.scheduleMeasurements = env->GetMethodID(type, "scheduleMeasurements", "()V");
-    runtime.loadImage = env->GetMethodID(type, "loadImage", "(ILjava/lang/String;)V");
+    runtime.loadImage = env->GetMethodID(type, "loadImage", "(I[B)V");
+    runtime.cancelImage = env->GetMethodID(type, "cancelImage", "(I)V");
     runtime.requestImage = env->GetMethodID(type, "requestImage", "(ILjava/lang/String;Ljava/lang/String;Z)V");
 #ifdef PEACH_ANDROID_DRAWING
     runtime.configureDrawing = env->GetMethodID(type, "configureDrawing", "(JZ)V");
@@ -3662,19 +3691,18 @@ extern "C" JNIEXPORT jboolean JNICALL Java_dev_peach_core_PeachActivity_imageRea
       reinterpret_cast<std::shared_ptr<peach_paint::SvgImage>*>(svg));
   if (!env->IsSameObject(runtime.activity, activity)) return JNI_FALSE;
   const auto resource = static_cast<peach_resource>(image);
+  const auto file = encoded ? std::make_shared<const ArrayBytes>(env, encoded) : nullptr;
+  if (file && !file->bytes) return JNI_FALSE;
   if (auto* loading = peach_core_impl::resourceOf(runtime.core, resource);
       loading && loading->state == peach_core_impl::Resource::loading) {
+    loading->encoded = file;
     if (parsed) loading->svg = *parsed;
     if (picture) loading->hostImage.reset(env->NewGlobalRef(picture),
         [](jobject reference) { runtime.env->DeleteGlobalRef(reference); });
   }
-  if (encoded) {
-    const auto size = env->GetArrayLength(encoded);
-    const auto bytes = env->GetByteArrayElements(encoded, nullptr);
-    if (!bytes) return JNI_FALSE;
+  if (file) {
     const auto status = peach_core_resource_ready(runtime.core, resource,
-        reinterpret_cast<const uint8_t*>(bytes), size);
-    env->ReleaseByteArrayElements(encoded, bytes, JNI_ABORT);
+        reinterpret_cast<const uint8_t*>(file->bytes), env->GetArrayLength(encoded));
     if (status != PEACH_E_INVALID) return status == PEACH_OK;
   }
   return peach_core_resource_size(runtime.core, resource, width, height, 0) == PEACH_OK;

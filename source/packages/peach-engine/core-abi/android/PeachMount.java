@@ -9,6 +9,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.SurfaceTexture;
@@ -159,26 +160,104 @@ public final class PeachMount {
     }
   }
 
+  // an element's picture, decoded at the size it is shown
   private static final class PictureView extends ImageView {
-    private boolean repeat;
+    private final PeachImageLoader loader;
+    private final PeachImageLoader.ShownPicture shown;
+    private final RectF place = new RectF();
+    private PeachImageLoader.Picture picture;
+    private Runnable playing;
+    private float zoom = 1;
+    private boolean repeat, pixelated, changing;
+    // whether it still draws the picture before, where that one lay
+    private boolean waiting;
     private Paint tilePaint;
-    private Matrix tileMatrix;
 
-    PictureView(Context context) {
+    PictureView(Context context, PeachImageLoader loader) {
       super(context);
       setScaleType(ScaleType.MATRIX);
+      this.loader = loader;
+      shown = loader.new ShownPicture(bitmap ->
+          setPicture(bitmap == null ? null : new BitmapDrawable(getResources(), bitmap)));
     }
 
-    void setRepeat(boolean value) {
-      if (repeat == value) return;
-      repeat = value;
-      if (!repeat && tilePaint != null) tilePaint.setShader(null);
-      invalidate();
+    // place is where the whole picture lies in the view. the picture before stays until this one is decoded, unless
+    // it was another item's, whose row this view was
+    void show(PeachImageLoader.Picture next, boolean recycled, float left, float top, float width, float height,
+              boolean repeat, boolean pixelated, float zoom) {
+      if (picture != next) {
+        if (next == null || recycled) end();
+        else stop();
+        picture = next;
+        waiting = getDrawable() != null;
+      }
+      place.set(left, top, left + width, top + height);
+      this.zoom = zoom;
+      if (this.repeat != repeat || this.pixelated != pixelated) {
+        this.repeat = repeat;
+        this.pixelated = pixelated;
+        if (getDrawable() != null) getDrawable().setFilterBitmap(!pixelated);
+        invalidate();
+      }
+      fit();
+      decode();
     }
 
-    @Override public void setImageDrawable(Drawable drawable) {
-      if (getDrawable() != drawable && tilePaint != null) tilePaint.setShader(null);
-      super.setImageDrawable(drawable);
+    void setZoom(float next) {
+      if (zoom == next) return;
+      zoom = next;
+      decode();
+    }
+
+    void end() {
+      picture = null;
+      stop();
+      shown.end();
+    }
+
+    private void stop() {
+      shown.stop();
+      if (playing != null) playing.run();
+      playing = null;
+      if (getDrawable() instanceof Animatable) ((Animatable) getDrawable()).stop();
+    }
+
+    private void decode() {
+      if (picture == null) return;
+      if (!picture.animated) {
+        shown.show(picture, repeat || pixelated ? loader.ownSize(picture)
+            : loader.size(picture, place.width(), place.height(), zoom));
+      } else if (playing == null) {
+        playing = loader.play(picture, frames -> {
+          shown.end();
+          setPicture(frames);
+          if (frames != null) ((Animatable) frames).start();
+        });
+      }
+    }
+
+    private void setPicture(Drawable drawable) {
+      if (drawable != null) drawable.setFilterBitmap(!pixelated);
+      if (tilePaint != null) tilePaint.setShader(null);
+      waiting = false;
+      changing = true;
+      setImageDrawable(drawable);
+      changing = false;
+      fit();
+    }
+
+    // the mount lays the view out, so what it draws never asks for a layout
+    @Override public void requestLayout() {
+      if (!changing) super.requestLayout();
+    }
+
+    private void fit() {
+      Drawable drawable = getDrawable();
+      if (drawable == null || waiting) return;
+      Matrix matrix = new Matrix();
+      matrix.setScale(place.width() / drawable.getIntrinsicWidth(), place.height() / drawable.getIntrinsicHeight());
+      matrix.postTranslate(place.left, place.top);
+      setImageMatrix(matrix);
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -187,19 +266,12 @@ public final class PeachMount {
         super.onDraw(canvas);
         return;
       }
-      BitmapDrawable picture = (BitmapDrawable) drawable;
-      if (tilePaint == null) {
-        tilePaint = new Paint();
-        tileMatrix = new Matrix();
-      }
-      Bitmap bitmap = picture.getBitmap();
+      if (tilePaint == null) tilePaint = new Paint();
       if (tilePaint.getShader() == null)
-        tilePaint.setShader(new BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
-      tilePaint.setFilterBitmap(picture.isFilterBitmap());
-      tileMatrix.set(getImageMatrix());
-      tileMatrix.preScale((float) picture.getIntrinsicWidth() / bitmap.getWidth(),
-                          (float) picture.getIntrinsicHeight() / bitmap.getHeight());
-      tilePaint.getShader().setLocalMatrix(tileMatrix);
+        tilePaint.setShader(new BitmapShader(((BitmapDrawable) drawable).getBitmap(),
+            Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
+      tilePaint.setFilterBitmap(!pixelated);
+      tilePaint.getShader().setLocalMatrix(getImageMatrix());
       canvas.drawRect(0, 0, getWidth(), getHeight(), tilePaint);
     }
   }
@@ -522,8 +594,8 @@ public final class PeachMount {
     long handle;
     long parentHandle;
     boolean retired;
-    int image;
-    boolean pixelated, imageFilter;
+    // how many times larger than its layout its transform draws it, by zoomStep
+    float zoom = 1;
     PeachText.Paragraph paragraph;
     ComposeView composeParent;
     PeachPager pagerParent;
@@ -815,6 +887,10 @@ public final class PeachMount {
   private long published = createPublished();
   private final MutableLongList touched = new MutableLongList();
   private boolean partialPublish, needsFullPublish;
+  // a transform of this publish draws an element larger than any before it did
+  private boolean picturesZoomed;
+  // how many elements their own transform draws larger
+  private int zoomedNodes;
   private final long[] publishedState = new long[8];
   private Context darkContext, lightContext;
   private boolean publishedStateValid;
@@ -918,6 +994,7 @@ public final class PeachMount {
       });
       removeStaleNodes();
     }
+    if (picturesZoomed) zoomPictures();
     for (int i = 0; i < effects.size(); i++) {
       String kind = effects.valueAt(i).kind;
       if (!"edgeFade".equals(kind) && !"mask".equals(kind)) continue;
@@ -1184,7 +1261,7 @@ public final class PeachMount {
           GPUCanvasHost canvas = createGPUCanvas(handle, context);
           return new Node(canvas, canvas);
         }
-        return new Node(new PictureView(context), null);
+        return new Node(new PictureView(context, imageLoader), null);
       case VECTOR:
         return new Node(new PeachVector(context), null);
       case SCROLL:
@@ -2512,15 +2589,14 @@ public final class PeachMount {
   private void unmount(Node node) {
     View view = node.view;
     if (view == activeSwipeRow) activeSwipeRow = null;
+    if (node.zoom != 1) zoomedNodes--;
     if (view instanceof PeachStack) ((PeachStack) view).remove();
     if (view instanceof PeachBottomSheet) ((PeachBottomSheet) view).close();
     if (view instanceof PeachDOMPresentation) ((PeachDOMPresentation) view).close();
     if (view instanceof WebViewHost) ((WebViewHost) view).content.close();
     if (view instanceof VideoView) ((VideoView) view).close();
-    if (node.image != 0 && view instanceof ImageView) {
-      node.image = 0;
-      clearImage((ImageView) view);
-    }
+    if (view instanceof PictureView) ((PictureView) view).end();
+    if (node.background != null) node.background.end();
     detach(node);
     if (view instanceof ComposeView) ((ComposeView) view).dispose();
     if (view instanceof KotlinSourceView) ((KotlinSourceView) view).dispose();
@@ -2532,8 +2608,9 @@ public final class PeachMount {
                     int accessibility, int interfaceStyle,
                     double x, double y, double width, double height, float opacity,
                     int background, int foreground, float fontSize, int fontWeight, boolean clips,
-                    int image, boolean pixelated, boolean imageRepeat, double imageX, double imageY,
-                    double imageWidth, double imageHeight, float[] transform, long backgroundRevision,
+                    int image, boolean imageRecycled, boolean pixelated, boolean imageRepeat,
+                    double imageX, double imageY, double imageWidth, double imageHeight,
+                    float[] transform, long backgroundRevision,
                     double scrollShift, double scrollAnchorThreshold,
                     double scrollX, double scrollY, long inlineTextRevision, float[] radii,
                     float outlineWidth, float outlineOffset, int outlineColor, int outlineStyle,
@@ -2744,8 +2821,10 @@ public final class PeachMount {
         || (outlineWidth > 0 && Color.alpha(outlineColor) > 0);
     if (styledBackground != (node.background != null) || backgroundRevision != node.backgroundRevision
         || (backgroundRevision != 0 && (width != node.backgroundWidth || height != node.backgroundHeight))) {
-      node.background = styledBackground
-          ? PeachBackground.create(core, handle, backgroundRevision != 0, metrics.density, images) : null;
+      if (node.background != null) node.background.end();
+      node.background = styledBackground ? PeachBackground.create(core, handle, backgroundRevision != 0,
+          metrics.density, zoom(node), images, imageLoader) : null;
+      if (node.background != null) node.background.setBounds(0, 0, pixelWidth, pixelHeight);
       // hwui turns a blur effect's radius into the sigma 0.57735 * radius + 0.5
       float sigma = backgroundRevision != 0 ? (float) PeachBackground.blur(core, handle) * metrics.density : 0;
       view.setRenderEffect(sigma > 0.5f ? RenderEffect.createBlurEffect((sigma - 0.5f) / 0.57735f,
@@ -2873,37 +2952,10 @@ public final class PeachMount {
     } else if (view instanceof PeachVector) {
       ((PeachVector) view).update(core, handle, pixelWidth, pixelHeight, metrics.density);
     } else if (view instanceof PictureView) {
-      PictureView picture = (PictureView) view;
-      picture.setRepeat(imageRepeat);
-      PeachImageLoader.Picture drawable = image == 0 ? null : images.apply(image);
-      if (node.pixelated != pixelated) {
-        node.pixelated = pixelated;
-        if (picture.getDrawable() instanceof BitmapDrawable)
-          picture.getDrawable().setFilterBitmap(!pixelated && node.imageFilter);
-        picture.invalidate();
-      }
-      if (node.image != image) {
-        node.image = image;
-        clearImage(picture);
-        Node mounted = node;
-        if (drawable != null) imageLoader.draw(drawable, decoded -> {
-          if (mounted.image != image || picture.getDrawable() != null) return;
-          if (decoded instanceof BitmapDrawable) {
-            mounted.imageFilter = ((BitmapDrawable) decoded).isFilterBitmap();
-            if (mounted.pixelated) decoded.setFilterBitmap(false);
-          }
-          picture.setImageDrawable(decoded);
-          if (decoded instanceof Animatable) ((Animatable) decoded).start();
-        });
-      }
-      if (drawable != null) {
-        float density = metrics.density;
-        Matrix matrix = new Matrix();
-        matrix.setScale((float) (imageWidth * density / drawable.width),
-                        (float) (imageHeight * density / drawable.height));
-        matrix.postTranslate((float) (imageX * density), (float) (imageY * density));
-        picture.setImageMatrix(matrix);
-      }
+      float density = metrics.density;
+      ((PictureView) view).show(image == 0 ? null : images.apply(image), imageRecycled, (float) imageX * density,
+          (float) imageY * density, (float) imageWidth * density, (float) imageHeight * density,
+          imageRepeat, pixelated, zoom(node));
     }
   }
 
@@ -2977,11 +3029,35 @@ public final class PeachMount {
       node.view.setAnimationMatrix(transformMatrix);
     }
     node.animationMatrix = !translationOnly;
+    float zoom = translationOnly ? 1 : zoomStep(Math.max(
+        Math.hypot(values[Matrix.MSCALE_X], values[Matrix.MSKEW_Y]),
+        Math.hypot(values[Matrix.MSKEW_X], values[Matrix.MSCALE_Y])));
+    if (zoom == node.zoom) return;
+    picturesZoomed |= zoom > node.zoom;
+    zoomedNodes += (zoom != 1 ? 1 : 0) - (node.zoom != 1 ? 1 : 0);
+    node.zoom = zoom;
   }
 
-  private void clearImage(ImageView image) {
-    if (image.getDrawable() instanceof Animatable) ((Animatable) image.getDrawable()).stop();
-    image.setImageDrawable(null);
+  // half as large again a step, so that a pinch asks for few decodes, and a press that lifts an element a little for none
+  private static float zoomStep(double zoom) {
+    return zoom <= 1.1 ? 1 : (float) Math.pow(1.5, Math.ceil(Math.log(zoom) / Math.log(1.5)));
+  }
+
+  // a picture inside an element drawn larger than its layout needs the pixels it is drawn at
+  private void zoomPictures() {
+    picturesZoomed = false;
+    nodes.forEachValue(node -> {
+      if (node.view instanceof PictureView) ((PictureView) node.view).setZoom(zoom(node));
+      if (node.background != null) node.background.setZoom(zoom(node));
+      return Unit.INSTANCE;
+    });
+  }
+
+  private float zoom(Node node) {
+    float zoom = 1;
+    if (zoomedNodes == 0) return zoom;
+    for (Node at = node; at != null; at = nodes.get(at.parentHandle)) zoom *= at.zoom;
+    return zoom;
   }
 
   private int pixels(double dp) {

@@ -2453,9 +2453,9 @@ void painterImage(peach_core* core, int slot) {
   if (placed && !image) {
     const auto* resource = resourceOf(core, draw.image);
     if (resource && resource->svg) {
-      auto raster = resource->svg->raster(SkSize::Make(resource->width, resource->height), 1);
-      image = raster.get();
-      if (raster) installPaintImage(core, resource->id, std::move(raster));
+      auto drawing = resource->svg->image();
+      image = drawing.get();
+      if (drawing) installPaintImage(core, resource->id, std::move(drawing));
     }
   }
 #if defined(PEACH_CORE_GPU)
@@ -2623,10 +2623,15 @@ std::shared_ptr<peach_paint::SvgImage> decodeSvg(const uint8_t* bytes, size_t le
   return ImageSvg::decode(bytes, length, url);
 }
 peach_status painterEncoded(peach_core* core, Resource& resource, const uint8_t* bytes, size_t length) {
+  auto kept = std::move(resource.encoded);
   if (!resource.svg) resource.svg = decodeSvg(bytes, length, resource.url);
   if (!resource.svg) {
 #if defined(__ANDROID__)
-    auto image = SkImages::DeferredFromEncodedData(SkData::MakeWithCopy(bytes, length));
+    using Kept = std::shared_ptr<const void>;
+    auto image = SkImages::DeferredFromEncodedData(kept
+        ? SkData::MakeWithProc(bytes, length, [](const void*, void* held) { delete static_cast<Kept*>(held); },
+              new Kept(std::move(kept)))
+        : SkData::MakeWithCopy(bytes, length));
     if (image) {
       resource.width = image->width();
       resource.height = image->height();
