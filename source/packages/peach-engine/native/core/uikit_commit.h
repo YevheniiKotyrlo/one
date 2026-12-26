@@ -174,6 +174,7 @@ enum class EditorInput : uint32_t { replace, read, select, focus, blur, submit, 
 bool ownsEditor(peach_node node);
 
 peach_node inputRoot(int hitSlot);
+uint32_t inputScope(peach_node node);
 bool receivesInput(peach_node node);
 // has apps read the labels they left unread while drawing. a client connects; an inspection only reads, from apps that drew since the last read
 void enableAccessibility(bool connect = true);
@@ -191,6 +192,8 @@ bool dispatchAction(uint32_t scope, EventSlot event, peach_node node, std::strin
 bool scrollFramePending();
 bool scrollMotionPending();
 int displayFrameDemand();
+int displayFrameDemand(uint32_t scope);
+uint64_t displayFrameStep(uint32_t scope);
 int stepDisplayFrames(bool idle = false);
 int stepDisplayFramesForContainerFlush();
 bool inFrame();
