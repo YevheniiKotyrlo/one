@@ -170,6 +170,7 @@ class YG_EXPORT Style {
   }
   void setMargin(Edge edge, Style::Length value) {
     pool_.store(margin_[yoga::to_underlying(edge)], value);
+    if (value.isRelative()) mayBeSizedByContainer_ = true;
     pick(margin_, marginPick_);
   }
 
@@ -186,6 +187,7 @@ class YG_EXPORT Style {
   }
   void setPadding(Edge edge, Style::Length value) {
     pool_.store(padding_[yoga::to_underlying(edge)], value);
+    if (value.isRelative()) mayBeSizedByContainer_ = true;
     pick(padding_, paddingPick_);
   }
 
@@ -216,6 +218,7 @@ class YG_EXPORT Style {
   }
   void setMinDimension(Dimension axis, Style::SizeLength value) {
     pool_.store(minDimensions_[yoga::to_underlying(axis)], value);
+    if (value.isRelative()) mayBeSizedByContainer_ = true;
   }
 
   // Grid Container Properties
@@ -327,6 +330,7 @@ class YG_EXPORT Style {
   }
   void setMaxDimension(Dimension axis, Style::SizeLength value) {
     pool_.store(maxDimensions_[yoga::to_underlying(axis)], value);
+    if (value.isRelative()) mayBeSizedByContainer_ = true;
   }
 
   FloatOptional resolvedMaxDimension(
@@ -353,8 +357,23 @@ class YG_EXPORT Style {
 
   bool hasRelativePadding() const {
     return std::any_of(padding_.begin(), padding_.end(), [](const StyleValueHandle& length) {
-      return length.isPercent() || length.isCalculated();
+      return length.isRelative();
     });
+  }
+
+  bool hasRelativeLimits(Dimension axis) const {
+    return minDimensions_[yoga::to_underlying(axis)].isRelative() || maxDimensions_[yoga::to_underlying(axis)].isRelative();
+  }
+
+  bool hasLimits() const {
+    const auto isLimit = [](const StyleValueHandle& length) { return !length.isUndefined() && !length.isAuto(); };
+    return std::any_of(minDimensions_.begin(), minDimensions_.end(), isLimit) ||
+        std::any_of(maxDimensions_.begin(), maxDimensions_.end(), isLimit);
+  }
+
+  // whether a margin, a padding or a limit is a part of the container, or was one
+  bool mayBeSizedByContainer() const {
+    return mayBeSizedByContainer_;
   }
 
   bool hasMinDimension(Dimension axis) const {
@@ -950,6 +969,7 @@ class YG_EXPORT Style {
   Overflow overflow_ : bitCount<Overflow>() = Overflow::Visible;
   Display display_ : bitCount<Display>() = Display::Flex;
   BoxSizing boxSizing_ : bitCount<BoxSizing>() = BoxSizing::BorderBox;
+  bool mayBeSizedByContainer_ : 1 = false;
 
   StyleValueHandle flex_{};
   StyleValueHandle flexGrow_{};
