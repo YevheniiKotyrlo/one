@@ -11,7 +11,8 @@ struct peach_rect;
 namespace peach_damage { struct Damage; }
 namespace peach_core_impl {
 struct LayerStream;
-enum class LayerPlatformFact : uint8_t { attachment = 1, input = 2, placement = 4, capture = 8 };
+// framed: the node's attachment draws in the node's frame alone
+enum class LayerPlatformFact : uint8_t { attachment = 1, input = 2, placement = 4, capture = 8, framed = 16 };
 void layersSetPlatformFact(peach_core*, peach_node, LayerPlatformFact, bool present);
 void layersSetPlatformAttachments(peach_core*, std::span<const peach_node>);
 bool layersHavePlatformAttachments(peach_core*);
@@ -31,6 +32,8 @@ bool layersNodeCulled(peach_core* core, int slot);
 constexpr uint8_t kMountSelf = 1, kMountInside = 2, kMountSubtree = 4;
 void mountChanged(peach_core* core, int slot, uint8_t change);
 void layersChanged(peach_core* core, int slot);
+// a box moved by a scroll is read again, and the page has the tab stops it had
+void layersScrolled(peach_core* core, int slot);
 void layersAppearanceChanged(peach_core* core, int slot);
 void layersHitChanged(peach_core* core, int slot);
 void layersPaintChanged(peach_core* core, int slot);

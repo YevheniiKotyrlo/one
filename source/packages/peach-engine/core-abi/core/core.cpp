@@ -1642,7 +1642,7 @@ void scrolled(peach_core* core, int slot, double x, double y, double vx, double 
     if (core->services.request_frame)
       core->services.request_frame(core->services.user, core->active->surface);
   } else
-    layersChanged(core, slot);
+    layersScrolled(core, slot);
   positionCssSticky(core, slot);
   cssProjectedScrollChanged(core, slot);
   reportScrollMove(core, slot, reportedOffset ? (*reportedOffset)[0] : x,

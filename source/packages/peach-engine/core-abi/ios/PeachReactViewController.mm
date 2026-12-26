@@ -932,6 +932,8 @@ static void profileTap(UITouch* touch) {
 }
 
 - (void)followCoreFocus {
+  // the controls beside it are mounted before the next key moves the focus
+  [self requestFrame];
   if (![UIFocusSystem focusSystemForEnvironment:self]) return;
   [self setNeedsFocusUpdate];
   [self updateFocusIfNeeded];
