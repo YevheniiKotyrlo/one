@@ -106,8 +106,8 @@ void visitNode(peach_core* core, int slot, int parent, const MountWalk& walk, co
 #else
   constexpr bool hasBorderImage = false;
 #endif
-  const bool hasBackgroundClip =
-      peach_style_store::backgroundHasTextClip(slot) || peach_style_store::backgroundHasBorderAreaClip(slot);
+  // the last clip is the color's, and what the others clip are gradients
+  const bool hasBackgroundClip = peach_style_store::backgroundClip(slot) != peach_style_store::BackgroundBox::Border;
   const bool ownVisible = peach_style_store::visualVisibility(slot) == PEACH_ENUM_visibility_visible;
   if (hasClipOrMask ||
       (ownVisible && (hasGradient || hasBorder || hasShadows || blur > 0 || hasBorderImage || hasBackgroundClip))) {
