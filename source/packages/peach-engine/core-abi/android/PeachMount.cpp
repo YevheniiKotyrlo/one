@@ -622,20 +622,27 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_peach_core_PeachBackground_re
   std::vector<double> words;
   const bool ownVisible = peach_style_store::visualVisibility(slot) == PEACH_ENUM_visibility_visible;
   const int paintBits = ownVisible ? core->table->integers(slot)[peach_scene::kPaintBits] : 0;
-  if (paintBits & peach_scene::kPaintGradient) {
+  const bool blended = (paintBits & peach_scene::kPaintGradient) &&
+      !peach_style_store::backgroundBlendModes(slot).empty();
+  if (blended) {
+    words.insert(words.end(), {double(peach_composite::kPaintBlendedBackgroundItem), 0});
+  } else if (paintBits & peach_scene::kPaintGradient) {
     peach_core_impl::painterBackgroundTextPaint(core, slot, words);
     if (peach_style_store::backgroundHasBorderAreaClip(slot))
       words.insert(words.end(), {double(peach_composite::kPaintBorderAreaMaskItem), 0});
   }
-  if (paintBits & peach_scene::kPaintFill) {
+  if (!blended && (paintBits & peach_scene::kPaintFill)) {
     const auto clip = peach_style_store::backgroundClip(slot);
     const int fillFlags =
         (peach_style_store::backgroundClipsText(clip) ? peach_composite::kPaintGlyphClipped : 0) |
         (peach_style_store::backgroundClipsBorderArea(clip) ? peach_composite::kPaintBorderAreaClipped : 0);
-    if (fillFlags) words.insert(words.end(), {double(peach_composite::kPaintFillItem | fillFlags), 0});
+    const auto insets = peach_core_impl::layersFillInsets(core, slot);
+    if (fillFlags || insets)
+      words.insert(words.end(), {double(peach_composite::kPaintFillItem | fillFlags), insets ? 4. : 0.});
+    if (insets) words.insert(words.end(), insets->begin(), insets->end());
   }
   if (ownVisible) {
-    peach_core_impl::painterGradientPaint(core, slot, words);
+    if (!blended) peach_core_impl::painterGradientPaint(core, slot, words);
     const auto* d = core->table->doubles(slot);
     const bool hasBorderImage =
         (paintBits & peach_scene::kPaintBorder) && peach_core_impl::painterBorderImagePaint(core, slot, words);
@@ -705,6 +712,7 @@ extern "C" JNIEXPORT jobject JNICALL Java_dev_peach_core_PeachBackground_raster(
   if (kind == 2 || kind == 3) {
     return skImageToBitmap(env, peach_paint::rasterCssBorderArea(slot, density, kind == 3));
   }
+  if (kind == 4) return skImageToBitmap(env, peach_paint::rasterCssBackground(slot, density, core->active->device.dark));
   return nullptr;
 }
 
