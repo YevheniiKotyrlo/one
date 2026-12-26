@@ -374,6 +374,7 @@ public class PeachActivity extends PeachActivityBase {
   private PeachMount mount;
   private final Rect shaderClip = new Rect();
   private PeachImageLoader imageLoader;
+  private final SparseArray<Runnable> imageLoads = new SparseArray<>();
   private NativeSources nativeSources;
   private PeachMediaPicker media;
   private PeachClipboard clipboard;
@@ -1065,14 +1066,24 @@ public class PeachActivity extends PeachActivityBase {
     }
   }
 
-  private void loadImage(int resource, String url) {
-    imageLoader.load(url, load -> {
-      PeachImageLoader.Picture decoded = load == null ? null : load.picture;
-      int width = decoded == null ? 0 : decoded.width;
-      int height = decoded == null ? 0 : decoded.height;
+  private void loadImage(int resource, byte[] address) {
+    Runnable end = imageLoader.load(new PeachImageLoader.Address(address), load -> {
+      imageLoads.remove(resource);
+      PeachImageLoader.Picture picture = load == null ? null : load.picture;
+      int width = picture == null ? 0 : picture.width;
+      int height = picture == null ? 0 : picture.height;
       if (imageReady(resource, width, height, load == null ? null : load.encoded, load == null ? 0 : load.svg,
-          decoded)) requestFrame();
+          picture)) requestFrame();
     });
+    if (end != null) imageLoads.put(resource, end);
+  }
+
+  // no element shows the resource any more
+  private void cancelImage(int resource) {
+    Runnable end = imageLoads.get(resource);
+    if (end == null) return;
+    imageLoads.remove(resource);
+    end.run();
   }
 
   boolean callNativeSource(int request, String payload) {
