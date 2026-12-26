@@ -185,6 +185,7 @@ void visit(void* user, const peach_mount_node* node) {
   const double contentWidth = extends ? peach_core_impl::scrollContentExtent(mount.core, slot, true) : 0.;
   const double contentHeight = extends ? peach_core_impl::scrollContentExtent(mount.core, slot, false) : 0.;
   const bool pixelated = image.resource && peach_core_impl::imagePixelated(mount.core, node->node);
+  const bool recycled = image.resource && peach_core_impl::takeImageReset(mount.core, node->node);
   const auto handle = static_cast<jlong>(node->node);
   const auto rawParentKey = static_cast<jlong>(parentHandle);
   auto& nodes = mount.published.nodes;
@@ -305,7 +306,7 @@ void visit(void* user, const peach_mount_node* node) {
       static_cast<jint>(semantic.flags), static_cast<jint>(node->interface_style),
       effX, effY, frame.width, frame.height, node->opacity,
       bgColor, color(node->color), node->font_size, weight,
-      static_cast<jboolean>(node->clips != 0), static_cast<jint>(image.resource),
+      static_cast<jboolean>(node->clips != 0), static_cast<jint>(image.resource), static_cast<jboolean>(recycled),
       static_cast<jboolean>(pixelated), static_cast<jboolean>(image.repeat),
       place.x, place.y, place.width, place.height, transform,
       static_cast<jlong>(node->background_revision), node->scroll_shift, node->scroll_anchor_threshold,
@@ -394,7 +395,7 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_peach_core_PeachMount_publish(
     partial = std::equal(state.begin() + 3, state.end() - 1, previous.begin() + 3);
   }
   const auto type = env->GetObjectClass(view);
-  const auto node = env->GetMethodID(type, "node", "(JJIZIIIDDDDFIIFIZIZZDDDD[FJDDDDJ[FFFIIZZDDI)V");
+  const auto node = env->GetMethodID(type, "node", "(JJIZIIIDDDDFIIFIZIZZZDDDD[FJDDDDJ[FFFIIZZDDI)V");
   const auto removed = env->GetMethodID(type, "removed", "([J)V");
   env->DeleteLocalRef(type);
   if (!node || !removed) return PEACH_E_HOST;
@@ -524,6 +525,30 @@ extern "C" JNIEXPORT jdouble JNICALL Java_dev_peach_core_PeachBackground_blur(
   return peach_paint::cssFilterBlur(slot);
 }
 
+namespace {
+// draws into a bitmap's own pixels, handing its size to draw
+template <typename Draw>
+bool drawInto(JNIEnv* env, jobject bitmap, Draw&& draw) {
+  AndroidBitmapInfo bitmapInfo{};
+  void* pixels = nullptr;
+  if (AndroidBitmap_getInfo(env, bitmap, &bitmapInfo) != ANDROID_BITMAP_RESULT_SUCCESS ||
+      bitmapInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+      AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return false;
+  const auto info = SkImageInfo::Make(bitmapInfo.width, bitmapInfo.height, kRGBA_8888_SkColorType,
+      kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+  auto surface = SkSurfaces::WrapPixels(info, pixels, bitmapInfo.stride);
+  const bool wrapped = bool(surface);
+  if (wrapped) {
+    surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+    draw(surface->getCanvas(), float(bitmapInfo.width), float(bitmapInfo.height));
+  }
+  surface.reset();
+  AndroidBitmap_unlockPixels(env, bitmap);
+  return wrapped;
+}
+
+}
+
 extern "C" JNIEXPORT jlong JNICALL Java_dev_peach_core_PeachVector_revision(JNIEnv*, jclass, jlong handle, jlong node) {
   const uint8_t* bytes = nullptr;
   size_t length = 0;
@@ -551,40 +576,26 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_peach_core_PeachVector_raster(
   uint64_t revision = 0;
   if (peach_vector_read(reinterpret_cast<peach_core*>(handle), node, &bytes, &length, &revision) != PEACH_OK
       || revision == static_cast<uint64_t>(previous)) return previous;
-
-  AndroidBitmapInfo bitmapInfo{};
-  void* pixels = nullptr;
-  if (AndroidBitmap_getInfo(env, bitmap, &bitmapInfo) != ANDROID_BITMAP_RESULT_SUCCESS ||
-      bitmapInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
-      AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return previous;
-  const auto info = SkImageInfo::Make(bitmapInfo.width, bitmapInfo.height, kRGBA_8888_SkColorType,
-      kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
-  auto surface = SkSurfaces::WrapPixels(info, pixels, bitmapInfo.stride);
-  if (surface) {
-    auto* canvas = surface->getCanvas();
-    canvas->clear(SK_ColorTRANSPARENT);
+  const bool drawn = drawInto(env, bitmap, [&](SkCanvas* canvas, float width, float height) {
+    if (!length) return;
     canvas->scale(density, density);
-    if (length) {
-      std::vector<double> words(length / sizeof(double));
-      std::memcpy(words.data(), bytes, length);
-      peachDrawVector(canvas, words.data(), words.size(), bitmapInfo.width / density, bitmapInfo.height / density);
-    }
-  }
-  const bool rendered = bool(surface);
-  surface.reset();
-  AndroidBitmap_unlockPixels(env, bitmap);
-  return rendered ? static_cast<jlong>(revision) : previous;
+    std::vector<double> words(length / sizeof(double));
+    std::memcpy(words.data(), bytes, length);
+    peachDrawVector(canvas, words.data(), words.size(), width / density, height / density);
+  });
+  return drawn ? static_cast<jlong>(revision) : previous;
 }
 
-// an svg parsed off the main thread, until imageReady gives it to its resource
+// an svg parsed off the main thread, until imageReady gives it to its resource. the address names the mask one is
+// loaded for, so one loaded to be drawn goes without
 extern "C" JNIEXPORT jlong JNICALL Java_dev_peach_core_PeachVector_decodeSvg(
-    JNIEnv* env, jclass, jbyteArray encoded, jstring url) {
+    JNIEnv* env, jclass, jbyteArray encoded, jbyteArray address) {
   const auto bytes = env->GetByteArrayElements(encoded, nullptr);
   if (!bytes) return 0;
-  const char* source = env->GetStringUTFChars(url, nullptr);
-  auto svg = source ? peach_core_impl::decodeSvg(reinterpret_cast<const uint8_t*>(bytes),
-      env->GetArrayLength(encoded), source) : nullptr;
-  if (source) env->ReleaseStringUTFChars(url, source);
+  const auto letters = address ? env->GetByteArrayElements(address, nullptr) : nullptr;
+  auto svg = peach_core_impl::decodeSvg(reinterpret_cast<const uint8_t*>(bytes), env->GetArrayLength(encoded),
+      letters ? std::string_view(reinterpret_cast<const char*>(letters), env->GetArrayLength(address)) : "");
+  if (letters) env->ReleaseByteArrayElements(address, letters, JNI_ABORT);
   env->ReleaseByteArrayElements(encoded, bytes, JNI_ABORT);
   return svg ? reinterpret_cast<jlong>(new std::shared_ptr(std::move(svg))) : 0;
 }
@@ -601,21 +612,14 @@ extern "C" JNIEXPORT jintArray JNICALL Java_dev_peach_core_PeachVector_svgSize(J
   return result;
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_dev_peach_core_PeachVector_rasterSvg(
-    JNIEnv* env, jclass, jlong handle, jobject bitmap) {
-  auto& svg = **reinterpret_cast<std::shared_ptr<peach_paint::SvgImage>*>(handle);
-  AndroidBitmapInfo bitmapInfo{};
-  void* pixels = nullptr;
-  if (AndroidBitmap_getInfo(env, bitmap, &bitmapInfo) != ANDROID_BITMAP_RESULT_SUCCESS ||
-      bitmapInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return JNI_FALSE;
-  const auto raster = svg.raster(svg.size(), bitmapInfo.width / svg.size().width());
-  if (!raster || AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS)
-    return JNI_FALSE;
-  const auto info = SkImageInfo::Make(bitmapInfo.width, bitmapInfo.height, kRGBA_8888_SkColorType,
-      kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
-  const bool read = raster->readPixels(nullptr, info, pixels, bitmapInfo.stride, 0, 0);
-  AndroidBitmap_unlockPixels(env, bitmap);
-  return read;
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_peach_core_PeachVector_drawSvg(
+    JNIEnv* env, jclass, jlong svg, jfloat width, jfloat height, jobject bitmap) {
+  const auto picture =
+      (*reinterpret_cast<std::shared_ptr<peach_paint::SvgImage>*>(svg))->picture(SkSize::Make(width, height));
+  return picture && drawInto(env, bitmap, [&](SkCanvas* canvas, float pixelWidth, float pixelHeight) {
+    canvas->scale(pixelWidth / width, pixelHeight / height);
+    canvas->drawPicture(picture);
+  });
 }
 
 namespace {
