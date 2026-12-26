@@ -371,6 +371,7 @@ public class PeachActivity extends PeachActivityBase {
   private PeachMount mount;
   private final Rect shaderClip = new Rect();
   private PeachImageLoader imageLoader;
+  private final SparseArray<Runnable> imageLoads = new SparseArray<>();
   private NativeSources nativeSources;
   private PeachMediaPicker media;
   private PeachClipboard clipboard;
@@ -755,7 +756,7 @@ public class PeachActivity extends PeachActivityBase {
       shareTarget().receive(launchIntent);
     nativeSources = PeachAppNativeSources.attach(this, this::emitNativeSourceEvent);
     imageLoader = new PeachImageLoader(this, this::deliverImageRequest);
-    mount = new PeachMount(root, host.images::get, imageLoader, this::takeNativeTouch,
+    mount = new PeachMount(root, this::picture, imageLoader, this::takeNativeTouch,
         this::canStartNativeInput,
         this::takeNativeTouch, this::scrollMoved,
         (node, name, payload) -> {
@@ -878,7 +879,9 @@ public class PeachActivity extends PeachActivityBase {
 
   @Override public void onTrimMemory(int level) {
     super.onTrimMemory(level);
-    if (attached && level >= TRIM_MEMORY_UI_HIDDEN) trimMemory(true);
+    if (!attached || level < TRIM_MEMORY_UI_HIDDEN) return;
+    imageLoader.trim();
+    trimMemory(true);
   }
 
   private void attachDevice() {
@@ -1013,15 +1016,23 @@ public class PeachActivity extends PeachActivityBase {
   }
 
   private void loadImage(int resource, String url) {
-    imageLoader.load(url, load -> {
-      PeachImageLoader.Picture decoded = load == null ? null : load.picture;
-      int width = decoded == null ? 0 : decoded.width;
-      int height = decoded == null ? 0 : decoded.height;
-      if (!imageReady(resource, width, height, load == null ? null : load.encoded, load == null ? 0 : load.svg))
-        return;
-      if (decoded != null) host.images.put(resource, decoded);
-      requestFrame();
+    Runnable end = imageLoader.load(url, load -> {
+      imageLoads.remove(resource);
+      PeachImageLoader.Picture picture = load == null ? null : load.picture;
+      int width = picture == null ? 0 : picture.width;
+      int height = picture == null ? 0 : picture.height;
+      if (imageReady(resource, width, height, load == null ? null : load.encoded, load == null ? 0 : load.svg,
+          picture)) requestFrame();
     });
+    if (end != null) imageLoads.put(resource, end);
+  }
+
+  // no element shows the resource any more
+  private void cancelImage(int resource) {
+    Runnable end = imageLoads.get(resource);
+    if (end == null) return;
+    imageLoads.remove(resource);
+    end.run();
   }
 
   boolean callNativeSource(int request, String payload) {
@@ -2441,5 +2452,8 @@ public class PeachActivity extends PeachActivityBase {
   private native void deliverContainer(long node, String event, String payload);
   private native void deliverImageRequest(int request, int width, int height, String error);
   native boolean registerInlineFont(String family, byte[] bytes);
-  private native boolean imageReady(int resource, int width, int height, byte[] encoded, long svg);
+  // the core keeps the picture for as long as an element shows the resource
+  private native boolean imageReady(int resource, int width, int height, byte[] encoded, long svg,
+                                    PeachImageLoader.Picture picture);
+  private native PeachImageLoader.Picture picture(int resource);
 }
