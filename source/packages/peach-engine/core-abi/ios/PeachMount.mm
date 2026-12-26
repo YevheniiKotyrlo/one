@@ -715,14 +715,21 @@ static inline BOOL PeachHasDictNode(NSDictionary<NSNumber*, id>* dict, peach_nod
   std::unordered_set<peach_node> _gestureNodeSet;
   std::unordered_set<peach_node> _dirtyGestureNodes;
   std::unordered_set<peach_node> _attachments;
+  // the attachments with one native part, which stays in its node's frame
+  std::unordered_set<peach_node> _framedAttachments;
   std::unordered_set<peach_node> _retainedAttachments;
   NSMutableDictionary<NSNumber*, PeachContextMenu*>* _contextMenuInteractions;
   // zoom sources with no view of their own, keyed by the child node whose view they mark
   NSMutableDictionary<NSNumber*, PeachZoomMarker*>* _zoomInteractions;
   NSMutableDictionary<NSNumber*, OneNativeSwitchView*>* _controls;
   NSMutableDictionary<NSNumber*, UIActivityIndicatorView*>* _indicators;
-  // each button element, with uikit's button once the core leaves the element to the system
-  std::unordered_map<peach_node, PeachSystemButton*> _systemButtons;
+  struct SystemButton {
+    // what the system shows of it, 0 where the page draws the button
+    uint32_t state = 0;
+    PeachSystemButton* view = nil;
+  };
+  // each button element, with uikit's button once the core leaves the element to the system and its row is near
+  std::unordered_map<peach_node, SystemButton> _systemButtons;
 #if ONE_GROUP_WEB
   NSMutableDictionary<NSNumber*, PeachWebView*>* _webViews;
 #endif
@@ -1006,6 +1013,15 @@ static inline BOOL PeachHasDictNode(NSDictionary<NSNumber*, id>* dict, peach_nod
 - (void)attachNode:(peach_node)node {
   if (_attachments.insert(node).second)
     peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::attachment, true);
+  if (_framedAttachments.erase(node))
+    peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::framed, false);
+}
+- (void)attachFramedNode:(peach_node)node {
+  // the node's other parts can draw anywhere
+  if (_attachments.contains(node)) return;
+  [self attachNode:node];
+  _framedAttachments.insert(node);
+  peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::framed, true);
 }
 - (void)scrollInsetAdjustment:(peach_node)node behavior:(UIScrollViewContentInsetAdjustmentBehavior)behavior
                           tag:(NSInteger)tag options:(NSDictionary*)options {
@@ -1547,7 +1563,7 @@ static bool PeachScrollCanPrepareListRow(PeachScrollView* scroll, CGRect extent,
   if ([props[@"animating"] boolValue]) [indicator startAnimating];
   else [indicator stopAnimating];
   peach_leaf_invalidate(_core, node);
-  [self attachNode:node];
+  [self attachFramedNode:node];
   _dirtyAttachments.insert(node);
 }
 
@@ -2002,8 +2018,8 @@ static BOOL PeachContainerIsSafeAreaFree(id<PeachContainer> container) {
   }
 }
 
-// every control of a long form stays mounted, for the state a person leaves in it. one out of sight
-// takes the last of its changes as it comes near, so a change of the form costs what shows of it
+// a control out of sight takes the last of its changes as it comes near, so a change of a long form costs
+// what shows of it
 - (void)container:(peach_node)node surface:(peach_surface)surface
              kind:(NSString*)kind record:(NSData*)record emit:(PeachContainerEmit)emit {
   id<PeachContainer> container = PeachFindNodeObject(_containers, node);
@@ -2018,8 +2034,11 @@ static BOOL PeachContainerIsSafeAreaFree(id<PeachContainer> container) {
 
 // whether a control is farther outside a scroller's window than a quarter of that window
 - (BOOL)controlOutOfSight:(peach_node)node {
+  if (_accessibilityClientAttached) return NO;
   UIView* view = _mounted[node].view;
-  if (_accessibilityClientAttached || !view.window) return NO;
+  // one that waits off the screen for its row
+  if (!view && _framedAttachments.contains(node)) return YES;
+  if (!view.window) return NO;
   CGRect extent = view.bounds;
   for (UIView* parent = view.superview; parent; view = parent, parent = parent.superview) {
     // what is turned or moving may show anywhere
@@ -2314,8 +2333,10 @@ static BOOL PeachContainerIsSafeAreaFree(id<PeachContainer> container) {
   if ([container isKindOfClass:PeachNavigation.class] &&
       static_cast<PeachNavigation*>(container).hasUnappliedPush)
     _hasUnappliedPush = YES;
-  [self attachNode:node];
-  if (!existed || !textControl || measuredChanged || !_mounted[node].view)
+  if ([container respondsToSelector:@selector(staysInFrame)] && container.staysInFrame) [self attachFramedNode:node];
+  else [self attachNode:node];
+  // one that waits off the screen is mounted with its row
+  if (!existed || !textControl || measuredChanged || (!_mounted[node].view && !_framedAttachments.contains(node)))
     _dirtyAttachments.insert(node);
 }
 
@@ -2330,7 +2351,7 @@ static BOOL PeachContainerIsSafeAreaFree(id<PeachContainer> container) {
   // an input keeps its element when its type changes
   if ([(id)container isKindOfClass:PeachTextarea.class] || [(id)container isKindOfClass:PeachSwiftUIClassIfLoaded()])
     [self dropContainer:node];
-  if (_systemButtons.try_emplace(node, nil).second) _cssControlsConfigured = YES;
+  if (_systemButtons.try_emplace(node).second) _cssControlsConfigured = YES;
 }
 
 // the core holds a native control in view wherever it stands, so a button is one only while the system draws it
@@ -2342,18 +2363,19 @@ static BOOL PeachContainerIsSafeAreaFree(id<PeachContainer> container) {
       continue;
     }
     ++it;
-    const uint32_t state = peach_node_system_button(_core, node);
-    if (!state) {
-      [button removeFromSuperview];
-      button = nil;
+    button.state = peach_node_system_button(_core, node);
+    if (!button.state) {
+      [button.view removeFromSuperview];
+      button.view = nil;
       continue;
     }
-    if (!button) {
-      button = [PeachSystemButton systemButton];
-      [self attachNode:node];
-      _dirtyAttachments.insert(node);
+    if (button.view) {
+      [button.view showState:button.state];
+      continue;
     }
-    [button showState:state];
+    // uikit's is made as the element is mounted
+    [self attachFramedNode:node];
+    if (_mounted[node].backing) _dirtyAttachments.insert(node);
   }
 }
 
@@ -2398,7 +2420,7 @@ static BOOL PeachContainerIsSafeAreaFree(id<PeachContainer> container) {
        hidesLabel:hidesLabel disabled:disabled hint:hint tint:nil];
   if (!_measurers[@(node)]) _measurers[@(node)] = [[PEACH_SWIFTUI_CLASS(PeachLeafMeasure, @"PeachOneControls.PeachLeafMeasure") alloc] initWithView:control];
   peach_leaf_invalidate(_core, node);
-  [self attachNode:node];
+  [self attachFramedNode:node];
   _dirtyAttachments.insert(node);
 }
 
@@ -3972,7 +3994,12 @@ static UIImageView* PeachTransitionSnapshot(CALayer* layer, CGRect frame, CGFloa
   }
   if (hasAttachment) {
     NSNumber* key = @(node->node);
-    if (PeachSystemButton* button = PeachFindNodeObject(_systemButtons, node->node)) {
+    if (const auto found = _systemButtons.find(node->node); found != _systemButtons.end() && found->second.state) {
+      PeachSystemButton* __strong& button = found->second.view;
+      if (!button) {
+        button = [PeachSystemButton systemButton];
+        [button showState:found->second.state];
+      }
       if (button.superview != view) {
         [view insertSubview:button atIndex:0];
         // the content above it may be a layer with no view
@@ -4121,7 +4148,11 @@ static UIImageView* PeachTransitionSnapshot(CALayer* layer, CGRect frame, CGFloa
     _imageZoomNode = 0;
   }
   const BOOL attachment = _attachments.contains(node);
-  BOOL retainsAttachment = NO;
+  const int slot = peach_core_impl::slotOf(_core, node);
+  const BOOL lives = slot >= 0 && peach_core_impl::live(_core, slot);
+  // a control that stays in its frame waits off the screen for its row
+  const BOOL waits = lives && _framedAttachments.contains(node);
+  BOOL retainsAttachment = waits;
   BOOL owned = NO;
   if (auto* owners = PeachFindNodeObject(_placementOwners, node)) {
     if (view) {
@@ -4173,12 +4204,13 @@ static UIImageView* PeachTransitionSnapshot(CALayer* layer, CGRect frame, CGFloa
 #if !PEACH_PLAIN_IOS
   [_inputs forget:node];
 #endif
-  if (attachment) {
+  if (attachment && !waits) {
     NSNumber* key = @(node);
     [_controls[key] removeFromSuperview];
     [_controls removeObjectForKey:key];
-    PeachSystemButton* const systemButton = PeachFindNodeObject(_systemButtons, node);
-    [systemButton removeFromSuperview];
+    const auto systemButton = _systemButtons.find(node);
+    const BOOL drawsButton = systemButton != _systemButtons.end() && systemButton->second.state;
+    if (drawsButton) [systemButton->second.view removeFromSuperview];
     [_indicators[key] stopAnimating];
     [_indicators[key] removeFromSuperview];
     [_indicators removeObjectForKey:key];
@@ -4197,11 +4229,9 @@ static UIImageView* PeachTransitionSnapshot(CALayer* layer, CGRect frame, CGFloa
     id<PeachContainer> container = PeachFindNodeObject(_containers, node);
     PeachContextMenu* contextMenu = _contextMenuInteractions[key];
     const BOOL canUnmount = [container respondsToSelector:@selector(unmount)];
-    if (safeArea || canUnmount || contextMenu || systemButton || _portalNames.contains(node) ||
-        [_gpu holdsNode:node]) {
-      const int slot = peach_core_impl::slotOf(_core, node);
-      retainsAttachment = slot >= 0 && peach_core_impl::live(_core, slot);
-    }
+    if (safeArea || canUnmount || contextMenu || drawsButton || _portalNames.contains(node) ||
+        [_gpu holdsNode:node])
+      retainsAttachment = lives;
     if (!retainsAttachment) {
       _portalNames.erase(node);
       [_zoomInteractions[key] setContent:nil];
@@ -4242,6 +4272,8 @@ static UIImageView* PeachTransitionSnapshot(CALayer* layer, CGRect frame, CGFloa
   } else {
     [_gpu removeNode:node];
     _retainedAttachments.erase(node);
+    if (_framedAttachments.erase(node))
+      peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::framed, false);
     if (_attachments.erase(node))
       peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::attachment, false);
     peach_core_impl::layersSetPlatformFact(_core, node, peach_core_impl::LayerPlatformFact::capture, false);
@@ -5667,6 +5699,8 @@ static UIImageView* PeachTransitionSnapshot(CALayer* layer, CGRect frame, CGFloa
         } else [container child:child];
       }
     }
+    // a control comes in with the last of its changes, so it is set up once
+    [self applyControlChange:containerNode];
     [container mountIn:hostView views:self];
     if (!PeachContainerIsSafeAreaFree(container)) PeachTableListDisableSafeAreaIsolationForView(hostView);
     if (swift.heightChanged) intrinsicControls.emplace_back(containerLayer, swift);
