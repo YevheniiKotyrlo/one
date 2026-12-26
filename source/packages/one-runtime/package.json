@@ -35,6 +35,7 @@
     "./core/vector/svgContentContract": "./src/core/vector/svgContentContract.ts",
     "./core/web/css-property-compiler": "./src/core/web/css-property-compiler.ts",
     "./core/web/device-record": "./src/core/web/device-record.ts",
+    "./core/web/dom-animations": "./src/core/web/dom-animations.ts",
     "./core/web/dom-intersection": "./src/core/web/dom-intersection.ts",
     "./core/web/dom-route-record": "./src/core/web/dom-route-record.ts",
     "./core/web/dom-storage": "./src/core/web/dom-storage.ts",

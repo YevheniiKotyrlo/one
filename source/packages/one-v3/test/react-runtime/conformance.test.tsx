@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { renderWithFrame } from '@one/runtime/core/native/runtime-scheduler'
+import { animateElement } from '@one/runtime/core/web/dom-animations'
+import { compileDOMSelector } from '@one/runtime/core/web/pcss-compile'
 import {
   Activity,
   Component,
@@ -3805,5 +3807,71 @@ describe('same-frame native updates', () => {
     )
     expect(drawn.length).toBeGreaterThan(5)
     expect(drawn.every((values) => values.size === 1)).toBe(true)
+  })
+})
+
+describe('the records of selectors and keyframes', () => {
+  const schema = 7
+
+  function animated(frames: Keyframe[] | PropertyIndexedKeyframes, styleSchema = schema) {
+    let record: Uint8Array | undefined
+    const core = {
+      styleSchema: () => styleSchema,
+      cssAnimate: (_node: number, frames: Uint8Array) => ((record = frames), 1),
+      cssAnimation: () => [1, 0],
+    }
+    const target = { container: { core }, node: 1 }
+    animateElement(target as unknown as Parameters<typeof animateElement>[0], frames, 200)
+    return record!
+  }
+
+  test('a selector asked for again is not compiled again', () => {
+    const first = compileDOMSelector('[data-slot="icon"], .label', schema)
+    const written = first.slice()
+    expect(compileDOMSelector('[data-slot="icon"], .label', schema)).toBe(first)
+    expect(compileDOMSelector('[data-slot="icon"]', schema)).not.toEqual(first)
+    expect(first).toEqual(written)
+  })
+
+  test('nor is an animate() with the keyframes of another', () => {
+    const slide = (x: number) =>
+      animated([{ translate: `${x}px` }, { translate: 'none' }])
+    const first = slide(12)
+    expect(slide(12)).toBe(first)
+    expect(slide(13)).not.toEqual(first)
+  })
+
+  test('a record carries the schema of the core that asks', () => {
+    const schemaOf = (record: Uint8Array) =>
+      new DataView(record.buffer, record.byteOffset).getUint32(8, true)
+    expect(schemaOf(compileDOMSelector('.label', schema))).toBe(schema)
+    expect(schemaOf(compileDOMSelector('.label', schema + 1))).toBe(schema + 1)
+    expect(schemaOf(compileDOMSelector('.label', schema))).toBe(schema)
+    expect(schemaOf(animated({ opacity: [0, 1] }, schema + 1))).toBe(schema + 1)
+  })
+
+  test('selectors that change let go of one another and not of one in use', () => {
+    const used = compileDOMSelector('.used', schema)
+    const row = compileDOMSelector('[data-id="0"]', schema)
+    for (let id = 1; id <= 1000; id++) {
+      compileDOMSelector(`[data-id="${id}"]`, schema)
+      expect(compileDOMSelector('.used', schema)).toBe(used)
+    }
+    expect(compileDOMSelector('[data-id="0"]', schema)).not.toBe(row)
+    expect(compileDOMSelector('[data-id="0"]', schema)).toEqual(row)
+  })
+
+  test('what is kept holds no more than its record, and no large one', () => {
+    const record = compileDOMSelector('.exact', schema)
+    expect(record.buffer.byteLength).toBe(record.byteLength)
+    const rows = Array.from({ length: 100 }, (_, id) => `#row-${id}`).join()
+    expect(compileDOMSelector(rows, schema)).not.toBe(compileDOMSelector(rows, schema))
+    const long = Array.from({ length: 200 }, () => ({ translate: '12px' }))
+    expect(animated(long)).not.toBe(animated(long))
+  })
+
+  test('an invalid selector throws each time', () => {
+    for (let time = 0; time < 2; time++)
+      expect(() => compileDOMSelector('[data-slot=', schema)).toThrow('Invalid selector')
   })
 })

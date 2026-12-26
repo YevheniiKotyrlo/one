@@ -15,6 +15,7 @@ import {
   TokenKind,
   type DOMDeclaration,
 } from './pcssContract'
+import { recordCache } from './record-cache'
 
 type IR = ReturnType<typeof compileStyleRules>
 type Selector = IR['rules'][number]['selector']
@@ -30,16 +31,20 @@ type CompileOptions = {
   observeBlock?: (index: number, declarations: readonly DOMDeclaration[]) => void
 }
 
+// most sections of a record stay empty
+const unwritten = new Uint8Array(0)
+const unwrittenView = new DataView(unwritten.buffer)
+
 class Bytes {
-  private buffer = new Uint8Array(256)
-  private view = new DataView(this.buffer.buffer)
+  private buffer = unwritten
+  private view = unwrittenView
   size = 0
 
   private reserve(count: number) {
     const offset = this.size
     this.size += count
     if (this.size > this.buffer.length) {
-      const next = new Uint8Array(Math.max(this.size, this.buffer.length * 2))
+      const next = new Uint8Array(Math.max(256, this.size, this.buffer.length * 2))
       next.set(this.buffer)
       this.buffer = next
       this.view = new DataView(next.buffer)
@@ -138,7 +143,13 @@ export async function compileNativeStylesheet(
   return compileStylesheetRecords(source, sheetStamp, options)
 }
 
+const selectorRecord = recordCache()
+
 export function compileDOMSelector(source: string, fingerprint: number) {
+  return selectorRecord(source, fingerprint, () => writeSelector(source, fingerprint))
+}
+
+function writeSelector(source: string, fingerprint: number) {
   let selectors: ReturnType<typeof compileDOMSelectorList>
   try {
     selectors = compileDOMSelectorList(source)

@@ -7,6 +7,7 @@ import {
 import { getNativeCssCompiler } from './pcss-runtime'
 import type { KeyframeRecord } from './pcss-compile'
 import type { DOMDeclaration } from './pcssContract'
+import { recordCache } from './record-cache'
 
 type AnimationTarget = {
   readonly container: { core: PeachCore }
@@ -196,6 +197,8 @@ export class ElementAnimation {
   }
 }
 
+const keyframesRecord = recordCache()
+
 export function animateElement(
   target: AnimationTarget,
   frames: Keyframe[] | PropertyIndexedKeyframes | null,
@@ -216,12 +219,10 @@ export function animateElement(
       'The host does not support this animation.',
       'NotSupportedError',
     )
-  const records = getNativeCssCompiler().compileStylesheetRecords(
-    '',
-    core.styleSchema(),
-    {
-      keyframes: normalizeFrames(frames),
-    },
+  const keyframes = normalizeFrames(frames)
+  const schema = core.styleSchema()
+  const records = keyframesRecord(JSON.stringify(keyframes), schema, () =>
+    getNativeCssCompiler().compileStylesheetRecords('', schema, { keyframes }),
   )
   const handle = core.cssAnimate(target.node, records, {
     duration,
