@@ -222,6 +222,8 @@ public class PeachReactActivity extends PeachActivity implements PermissionAware
   @Override protected ViewGroup createNativeScrollView(Context context, long node, boolean horizontal) {
     Context themed = context == this ? reactContext : new ThemedReactContext(reactContext, context, null, -1);
     class Horizontal extends ReactHorizontalScrollView implements PeachMount.NativeScrollView {
+      private final PeachScrollSteps.Once once = new PeachScrollSteps.Once();
+
       Horizontal() { super(themed); setSendMomentumEvents(true); }
 
       @Override public boolean onInterceptTouchEvent(MotionEvent event) {
@@ -233,6 +235,15 @@ public class PeachReactActivity extends PeachActivity implements PermissionAware
       @Override public boolean onTouchEvent(MotionEvent event) {
         return (event.getActionMasked() != MotionEvent.ACTION_MOVE
             || allowsNativeScrollPan(node, this, true)) && super.onTouchEvent(event);
+      }
+
+      @Override public void computeScroll() {
+        if (once.now()) super.computeScroll();
+      }
+
+      @Override public void postInvalidateOnAnimation() {
+        super.postInvalidateOnAnimation();
+        scrollGoesOn(this);
       }
 
       @Override public void flash() { flashScrollIndicators(); }
@@ -280,6 +291,8 @@ public class PeachReactActivity extends PeachActivity implements PermissionAware
       }
     }
     class Vertical extends ReactScrollView implements PeachMount.NativeScrollView {
+      private final PeachScrollSteps.Once once = new PeachScrollSteps.Once();
+
       Vertical() { super(themed); setSendMomentumEvents(true); }
 
       @Override public boolean onInterceptTouchEvent(MotionEvent event) {
@@ -291,6 +304,15 @@ public class PeachReactActivity extends PeachActivity implements PermissionAware
       @Override public boolean onTouchEvent(MotionEvent event) {
         return (event.getActionMasked() != MotionEvent.ACTION_MOVE
             || allowsNativeScrollPan(node, this, false)) && super.onTouchEvent(event);
+      }
+
+      @Override public void computeScroll() {
+        if (once.now()) super.computeScroll();
+      }
+
+      @Override public void postInvalidateOnAnimation() {
+        super.postInvalidateOnAnimation();
+        scrollGoesOn(this);
       }
 
       @Override public void flash() { flashScrollIndicators(); }

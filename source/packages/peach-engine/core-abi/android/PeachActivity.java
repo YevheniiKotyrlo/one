@@ -938,6 +938,8 @@ public class PeachActivity extends PeachActivityBase {
     requestFrame();
   }
 
+  final void scrollGoesOn(View scroll) { mount.scrollSteps.goesOn(scroll); }
+
   private boolean stepFrameScroll() {
     boolean seeking = mount.stepScrollSeeks();
     return mount.scrollSteps.step() || seeking;
