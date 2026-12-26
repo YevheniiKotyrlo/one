@@ -9,7 +9,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
@@ -523,6 +522,7 @@ public final class PeachMount {
     long backgroundRevision;
     double backgroundWidth, backgroundHeight;
     float blurSigma;
+    boolean blurCut;
     PeachBackground background;
     ViewFeedback systemButton;
     int systemButtonRevision;
@@ -2895,18 +2895,19 @@ public final class PeachMount {
       node.background = null;
       if (node.blurSigma != 0) {
         node.blurSigma = 0;
+        node.blurCut = false;
         view.setRenderEffect(null);
       }
       node.backgroundRevision = 0;
     } else if (node.background == null || revChanged || (sizeChanged && node.background.hasTileLayers())) {
       node.background = PeachBackground.updateOrCreate(
           node.background, core, handle, backgroundRevision != 0, metrics.density, images);
-      // hwui turns a blur effect's radius into the sigma 0.57735 * radius + 0.5
       float sigma = node.background.blurSigma;
-      if (sigma != node.blurSigma) {
+      boolean cut = node.background.cutsBlur();
+      if (sigma != node.blurSigma || cut || node.blurCut) {
         node.blurSigma = sigma;
-        view.setRenderEffect(sigma > 0.5f ? RenderEffect.createBlurEffect((sigma - 0.5f) / 0.57735f,
-            (sigma - 0.5f) / 0.57735f, Shader.TileMode.DECAL) : null);
+        node.blurCut = cut;
+        view.setRenderEffect(node.background.blur());
       }
       node.backgroundRevision = backgroundRevision;
       node.backgroundWidth = width;

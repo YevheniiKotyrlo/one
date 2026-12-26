@@ -2517,7 +2517,7 @@ static void installPaintImage(peach_core* core, peach_resource id, sk_sp<SkImage
     for (size_t i = 0; i < handles.size(); ++i)
       if (handles[i] == id) images[i] = image;
     peach_paint::retainedChanged(slot);
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
     if (!peach_style_store::backgroundBlendModes(slot).empty()) {
       paintChanged(core, slot);
       layersChanged(core, slot);
