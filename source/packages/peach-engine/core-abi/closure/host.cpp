@@ -44,6 +44,8 @@ extern "C" double peach_host_invoke(const char* name, const double*, int) {
 #include "../../native/paint/gradient_paint.h"
 #include "../peach_core_css.h"
 #include <algorithm>
+#include <bit>
+#include <ranges>
 #include <string>
 #include <string_view>
 #if defined(__linux__)
@@ -427,9 +429,10 @@ static void contract() {
     check(peach_txn_css_element(txn, node, reinterpret_cast<const uint8_t*>(record.data()), record.size()) == PEACH_OK);
     check(peach_txn_commit(txn) == PEACH_OK && framed());
   };
-  // the compiled sheet of `<pseudo> { <property>: <color> }`, a rule of any element, for each entry; `--<name>` is var()'s
-  struct PseudoRule { peach::css::GeneratedPseudo pseudo; std::string_view property, color; };
-  const auto sheet = [&](peach_css_sheet_op op, uint32_t id, std::initializer_list<PseudoRule> rules) {
+  // the compiled sheet of `<pseudo> { <property>: <value> }`, a rule of any element, for each entry; the value is words
+  // and lengths in px, and `--<name>` is var()'s
+  struct PseudoRule { peach::css::GeneratedPseudo pseudo; std::string_view property, value; };
+  const auto sheet = [&](peach_css_sheet_op op, uint32_t id, const std::vector<PseudoRule>& rules) {
     using Words = std::vector<uint32_t>;
     Words atoms, tokens, declarations, blocks, code, selectors, order;
     uint32_t atomCount = 0;
@@ -442,16 +445,22 @@ static void contract() {
     };
     uint32_t index = 0;
     for (const auto& rule : rules) {
-      const auto name = atom(rule.property), color = atom(rule.color);
+      const auto name = atom(rule.property);
       const uint32_t first = tokens.size() / 5;
-      const auto token = [&](peach::css::TokenKind kind, uint32_t text) {
-        tokens.insert(tokens.end(), {uint32_t(kind), text, 0, 0, 0});
+      const auto token = [&](peach::css::TokenKind kind, uint32_t text, double number = 0) {
+        const auto bits = std::bit_cast<uint64_t>(number);
+        tokens.insert(tokens.end(), {uint32_t(kind), text, uint32_t(bits), uint32_t(bits >> 32), 0});
       };
-      const bool variable = rule.color.starts_with("--");
+      const bool variable = rule.value.starts_with("--");
       if (variable) token(peach::css::TokenKind::Function, atom("var"));
-      token(peach::css::TokenKind::Ident, color);
+      for (const auto part : std::views::split(rule.value, ' ')) {
+        const std::string_view word(part.begin(), part.end());
+        if (word.ends_with("px")) token(peach::css::TokenKind::Dimension, atom("px"), std::atof(word.data()));
+        else token(peach::css::TokenKind::Ident, atom(word));
+      }
       if (variable) token(peach::css::TokenKind::CloseRound, 0);
-      declarations.insert(declarations.end(), {variable ? uint32_t(peach::css::Substitution) : 0u, name, first, variable ? 3u : 1u});
+      declarations.insert(declarations.end(), {variable ? uint32_t(peach::css::Substitution) : 0u, name, first,
+          uint32_t(tokens.size() / 5) - first});
       blocks.insert(blocks.end(), {index, 1});
       code.insert(code.end(), {uint32_t(peach::css::SelectorOp::PseudoElement), uint32_t(rule.pseudo), 0, 0, 0});
       const size_t selector = selectors.size();
@@ -536,6 +545,71 @@ static void contract() {
   sheet(PEACH_CSS_SHEET_REMOVE, 2, {});
   check(peach_css_generation(core) != generation);
   check(!selected().color && !selected().background && !ruled());
+
+  // a range hides its thumb once the input and the thumb both have appearance: none and the page draws no other
+  check(peach_txn_begin(core, surface, &txn) == PEACH_OK);
+  const auto range = cssNode(PEACH_NODE_BOX, root, {}, "input");
+  {
+    std::string record;
+    const auto word = [&](uint32_t value) { record.append(reinterpret_cast<const char*>(&value), sizeof value); };
+    const auto text = [&](std::string_view value) { word(value.size()); record += value; };
+    word(8);  // attributes alone in the css element record
+    word(1);
+    text("type"); text("range");
+    check(peach_txn_css_element(txn, range, reinterpret_cast<const uint8_t*>(record.data()), record.size()) == PEACH_OK);
+  }
+  check(peach_txn_commit(txn) == PEACH_OK && framed());
+  const auto hidesThumb = [&] {
+    std::vector<peach_style_entry> style(peach_node_computed_style(core, range, nullptr, 0) / sizeof(peach_style_entry));
+    peach_node_computed_style(core, range, reinterpret_cast<uint8_t*>(style.data()), style.size() * sizeof(peach_style_entry));
+    for (size_t at = 0; at < style.size(); at += peach_style_store::styleSpan(&style[at], style.size() - at))
+      if (style[at].field == PEACH_FIELD_appearance) return style[at].value[1] == PEACH_ENUM_appearance_none;
+    return false;
+  };
+  // the control is told to read its style again
+  const auto told = [&] {
+    bool found = false;
+    peach_event events[32];
+    for (size_t count; (count = peach_core_drain_events(core, events, 32));)
+      for (size_t index = 0; index < count; ++index)
+        found |= events[index].type == PEACH_EVENT_CONTROL_STYLE && events[index].node == range;
+    return found;
+  };
+  check(!hidesThumb());
+  told();
+  sheet(PEACH_CSS_SHEET_ADD, 1, {{GeneratedPseudo::SliderThumb, "appearance", "none"}});
+  check(!told() && !hidesThumb());
+  written(range, "appearance", "none");
+  check(told() && hidesThumb());
+  written(root, "height", "100px");
+  check(!told());
+  // as browsers draw the part: a color or a shadow shows on a box with a height alone, a border on any
+  const auto with = [&](std::initializer_list<std::pair<std::string_view, std::string_view>> declarations) {
+    std::vector<PseudoRule> rules{{GeneratedPseudo::SliderThumb, "appearance", "none"}};
+    for (const auto& [property, value] : declarations) rules.push_back({GeneratedPseudo::SliderThumb, property, value});
+    sheet(PEACH_CSS_SHEET_REPLACE, 1, rules);
+    return hidesThumb();
+  };
+  check(with({{"width", "24px"}, {"height", "24px"}, {"background-color", "transparent"}}));
+  check(with({{"background-color", "red"}}));
+  check(with({{"box-shadow", "0px 2px 6px black"}}));
+  check(!told());
+  check(!with({{"width", "24px"}, {"height", "24px"}, {"background-color", "red"}}));
+  check(told());
+  check(!with({{"width", "24px"}, {"height", "24px"}, {"border", "2px solid red"}}));
+  check(!with({{"width", "24px"}, {"height", "24px"}, {"box-shadow", "0px 2px 6px black"}}));
+  check(!told());
+  check(with({{"width", "24px"}, {"height", "24px"}, {"border", "2px solid transparent"}}));
+  check(with({}));
+  told();
+  sheet(PEACH_CSS_SHEET_REPLACE, 1, {{GeneratedPseudo::SliderThumb, "width", "auto"}});
+  check(told() && !hidesThumb());
+  sheet(PEACH_CSS_SHEET_REPLACE, 1, {{GeneratedPseudo::SliderThumb, "appearance", "--thumb"}});
+  check(!told() && !hidesThumb());
+  written(root, "--thumb", "none");
+  check(told() && hidesThumb());
+  sheet(PEACH_CSS_SHEET_REMOVE, 1, {});
+  check(told() && !hidesThumb());
   peach_core_destroy(core);
 
   // the linux host supplies the surface fonts before its first text frame

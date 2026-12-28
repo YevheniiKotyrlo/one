@@ -264,6 +264,8 @@ export function stylingSections(manifest: Manifest, conditions: ReadonlySet<stri
       '',
       `Pseudo-elements: ${manifest.pseudoElements.map((name) => code('::' + name)).join(' ')}`,
       '',
+      "On native, `appearance: none` on a range input and on its `::-webkit-slider-thumb` hides the platform's thumb, so the page can draw its own. A size, background, border or shadow of that pseudo-element is not drawn: where a rule gives the thumb a look, the platform's thumb stays.",
+      '',
       'Combinators: descendant (space), `>`, `+`, `~`, and nesting with `&`.',
     ].join('\n'),
     'Conditions in style()': [...conditions].map(code).join(' '),

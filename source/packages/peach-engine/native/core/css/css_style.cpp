@@ -359,6 +359,8 @@ struct peach_core_impl::CssStyle {
   // the batch has linked every parent
   std::vector<int> ancestorRoles;
   std::map<int, std::shared_ptr<const std::string>> viewTransitionNames;
+  // the range inputs whose controls read their style, and whether each was told to hide its thumb
+  std::unordered_map<int, bool> sliderThumbs;
   struct AnchorPlacement {
     std::array<std::optional<double>, 4> insets;
     int parent;
@@ -872,6 +874,7 @@ void peach_core_impl::cssStyleRetire(CssHost& host, int slot) {
     if (!style->counterSources.empty()) style->counterSources.erase(slot);
     if (!style->inertNodes.empty()) style->inertNodes.erase(slot);
     if (!style->skipTransitions.empty()) style->skipTransitions.erase(slot);
+    if (!style->sliderThumbs.empty()) style->sliderThumbs.erase(slot);
     if (const auto found = style->domFacts.find(slot); found != style->domFacts.end()) {
       if (((found->second.listen.capture | found->second.listen.bubble) & (1u << PEACH_DOM_MOTION)) &&
           style->motionEvents.listenersChanged()) {
@@ -1067,6 +1070,55 @@ class CssDomElementFacts final : public DomElementFacts {
 bool drawsOwnControl(const ComputedStyle* computed) {
   const auto* appearance = computed ? computed->entry(StyleGroup::Paint, PEACH_FIELD_appearance) : nullptr;
   return appearance && appearance->value[0] == PEACH_ENUM_appearance_none;
+}
+
+// whether a slider's thumb with appearance: none shows anything in a browser, where it is a plain box of no height
+bool drawsThumb(const ComputedStyle& thumb) {
+  const auto some = [&](StyleGroup group, std::initializer_list<uint32_t> fields, const auto& matches) {
+    return std::ranges::any_of(fields, [&](uint32_t field) {
+      const auto* entry = thumb.entry(group, field);
+      return entry && matches(*entry);
+    });
+  };
+  const auto sized = [](const peach_style_entry& entry) {
+    return entry.unit != PEACH_STYLE_AUTO && entry.unit != PEACH_STYLE_UNSET && (entry.value[0] != 0 || entry.value[1] != 0);
+  };
+  const auto visible = [](const peach_style_entry& entry) { return entry.value[3] > 0; };
+  const auto present = [](const peach_style_entry&) { return true; };
+  const auto* opacity = thumb.entry(StyleGroup::Paint, PEACH_FIELD_opacity);
+  if (opacity && opacity->value[0] == 0) return false;
+  if (some(StyleGroup::Box, {PEACH_FIELD_borderWidth, PEACH_FIELD_borderTopWidth, PEACH_FIELD_borderRightWidth,
+          PEACH_FIELD_borderBottomWidth, PEACH_FIELD_borderLeftWidth}, sized) &&
+      some(StyleGroup::Paint, {PEACH_FIELD_borderColor, PEACH_FIELD_borderTopColor, PEACH_FIELD_borderRightColor,
+          PEACH_FIELD_borderBottomColor, PEACH_FIELD_borderLeftColor}, visible)) return true;
+  if (some(StyleGroup::Paint, {PEACH_FIELD_outlineWidth}, sized) &&
+      some(StyleGroup::Paint, {PEACH_FIELD_outlineColor}, visible)) return true;
+  const bool tall = some(StyleGroup::Box, {PEACH_FIELD_height, PEACH_FIELD_minHeight, PEACH_FIELD_padding,
+      PEACH_FIELD_paddingTop, PEACH_FIELD_paddingBottom, PEACH_FIELD_aspectRatio}, sized);
+  return tall && (some(StyleGroup::Paint, {PEACH_FIELD_backgroundColor}, visible) ||
+      some(StyleGroup::Paint, {PEACH_FIELD_experimental_backgroundImage, PEACH_FIELD_boxShadow}, present));
+}
+
+// as in a browser, an input that keeps its own appearance keeps its thumb's. a look the page gives the thumb is
+// not drawn here, so there the platform's stays
+bool hidesSliderThumb(CssHost& host, CssStyle& style, int slot) {
+  const auto* element = style.document.elementAt(slot);
+  if (!element || !drawsOwnControl(element->computed.get()) ||
+      !style.document.hasPseudoRules(GeneratedPseudo::SliderThumb)) return false;
+  StyleInputs inputs;
+  inputs.dark = host.device().dark != 0;
+  const auto thumb = style.queries.computePseudo(element->node, GeneratedPseudo::SliderThumb,
+      StyleHints{.tag = "#slider-thumb"}, style.values, inputs);
+  return drawsOwnControl(thumb.get()) && !drawsThumb(*thumb);
+}
+
+// a rule of the thumb alone leaves the input's own style as it was
+void restyleSliderThumbs(CssHost& host, CssStyle& style) {
+  for (auto& [slot, hidden] : style.sliderThumbs)
+    if (const bool next = hidesSliderThumb(host, style, slot); next != hidden) {
+      hidden = next;
+      host.controlStyleChanged(slot);
+    }
 }
 
 void deriveDomElement(CssHost& host, CssStyle& style, int slot) {
@@ -1718,6 +1770,7 @@ bool peach_core_impl::cssStyleRestyle(CssHost& host) {
   }
   style->textParents.clear();
   style->skipTransitions.clear();
+  restyleSliderThumbs(host, *style);
   host.finishRestyle(applied.layout, applied.transform);
   if (cssStyleAnimating(style))
     host.requestFrame();
@@ -2244,9 +2297,21 @@ size_t peach_core_impl::cssAnimationTimes(CssHost& host, int slot,
   return times.size();
 }
 
+// a restyle names the range again once this changes
+static bool readSliderThumb(CssHost& host, int slot) {
+  auto& style = *host.style;
+  const auto* element = style.document.elementAt(slot);
+  if (!element || style.document.atoms().text(element->tag) != "input" ||
+      !cssEqual(attribute(style.document, *element, "type"), "range")) return false;
+  const bool hidden = measuredPseudo(host, [&] { return hidesSliderThumb(host, style, slot); });
+  style.sliderThumbs.insert_or_assign(slot, hidden);
+  return hidden;
+}
+
 size_t peach_core_impl::cssComputedStyle(CssHost& host, int slot, uint8_t* bytes, size_t size) {
   if (!host.style) return 0;
   const auto node = styleNode(host, slot);
+  const bool hidesThumb = readSliderThumb(host, node.slot);
   const auto& style = *host.style;
   const auto* element = style.document.element(node);
   const auto text = style.textNodes.find(node.slot);
@@ -2267,7 +2332,7 @@ size_t peach_core_impl::cssComputedStyle(CssHost& host, int slot, uint8_t* bytes
   const auto transforms = motionTransforms(style, node.slot);
   const bool hasTransform = std::ranges::any_of(transforms, [](const auto& group) { return group.has_value(); });
   const bool hasPaint = std::ranges::any_of(paint, [](auto entries) { return !entries.empty(); });
-  if (hasTransform || clip || hasPaint || !sampled.empty()) {
+  if (hasTransform || clip || hasPaint || hidesThumb || !sampled.empty()) {
     Records result;
     for (const auto& group : computed->groups) {
       const auto& entries = group->entries;
@@ -2281,6 +2346,7 @@ size_t peach_core_impl::cssComputedStyle(CssHost& host, int slot, uint8_t* bytes
             !paintOverride &&
             std::ranges::find(sampled, field, &peach_style_entry::field) == sampled.end())
           result.insert(result.end(), entries.begin() + at, entries.begin() + at + count);
+        if (hidesThumb && field == PEACH_FIELD_appearance) result.back().value[1] = PEACH_ENUM_appearance_none;
         at += count;
       }
     }

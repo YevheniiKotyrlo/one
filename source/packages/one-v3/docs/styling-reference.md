@@ -180,7 +180,9 @@ On the web, One writes CSS for Chrome and Edge 111, Firefox 114, Safari 16.4 and
 
 Pseudo-classes: `:active` `:any-link` `:checked` `:disabled` `:empty` `:enabled` `:first-child` `:first-of-type` `:focus` `:focus-visible` `:focus-within` `:has` `:hover` `:indeterminate` `:is` `:lang` `:last-child` `:last-of-type` `:link` `:modal` `:not` `:nth-child` `:nth-last-child` `:nth-last-of-type` `:nth-of-type` `:only-child` `:only-of-type` `:open` `:optional` `:placeholder-shown` `:popover-open` `:read-only` `:read-write` `:required` `:root` `:scope` `:where`
 
-Pseudo-elements: `::after` `::before` `::first-letter` `::marker` `::placeholder` `::selection`
+Pseudo-elements: `::-webkit-slider-thumb` `::after` `::before` `::first-letter` `::marker` `::placeholder` `::selection`
+
+On native, `appearance: none` on a range input and on its `::-webkit-slider-thumb` hides the platform's thumb, so the page can draw its own. A size, background, border or shadow of that pseudo-element is not drawn: where a rule gives the thumb a look, the platform's thumb stays.
 
 Combinators: descendant (space), `>`, `+`, `~`, and nesting with `&`.
 

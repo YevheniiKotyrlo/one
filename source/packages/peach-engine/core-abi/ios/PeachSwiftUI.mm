@@ -408,7 +408,7 @@ void PeachSwiftUICompleteAction(NSString* identifier, NSDictionary* result) {
     [view configure:p.value acknowledgedEvent:PeachSwiftUIInteger(p.acknowledgedEvent)
       revision:PeachSwiftUIInteger(p.revision) minimum:p.minimum maximum:p.maximum step:p.step
       ticks:p.ticks label:p.label ?: @"" hint:p.hint ?: @"" disabled:p.disabled tint:p.tint
-      hidesTrack:p.hidesTrack];
+      hidesTrack:p.hidesTrack hidesThumb:p.hidesThumb];
   } else if ([nativeView isKindOfClass:OneNativeSystemColorPickerView.class]) {
     OneNativeSystemColorPickerView* view = static_cast<OneNativeSystemColorPickerView*>(nativeView);
     const auto p = peach_swiftui::readOneNativeSystemColorPicker(props);

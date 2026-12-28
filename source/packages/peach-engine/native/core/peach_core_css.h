@@ -58,6 +58,7 @@ void peach_css_set_dom_capabilities(peach_core*, uint32_t capabilities);
 peach_status peach_txn_css_element(peach_txn*, peach_node, const uint8_t*, size_t);
 peach_status peach_txn_css_sheet(peach_txn*, peach_css_sheet_op, uint32_t id,
     int32_t position, const uint8_t*, size_t);
+// the second value of a range input's appearance is none where its ::-webkit-slider-thumb shows nothing
 size_t peach_node_computed_style(peach_core*, peach_node, uint8_t*, size_t);
 typedef struct peach_css_text_style {
   double font_size;

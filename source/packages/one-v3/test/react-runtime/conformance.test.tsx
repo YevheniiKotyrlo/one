@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { renderWithFrame } from '@one/runtime/core/native/runtime-scheduler'
 import {
   Activity,
@@ -39,6 +39,13 @@ import {
   renderDiagnosticsActive,
   setDevRenderCapture,
 } from '../../src/devMenu/inspect'
+import { configureAndroidInput } from '../../../one-runtime/src/core/android/dom-input'
+import { configureInput } from '../../../one-runtime/src/core/ios/dom-controls'
+import { styleField } from '../../../one-runtime/src/core/style/schema'
+import { swiftUISchemaLayouts } from '../../../one-runtime/src/globals/swift-ui-fields'
+import { styleRecord } from '../../../one-runtime/src/web/client'
+import { StyleUnit } from '../../../one-runtime/src/web/coreContract'
+import { commitDOMInput } from '../../../one-runtime/src/web/dom-input'
 import { summarizeComponentRenders } from '../../src/platform/profiler/reactCommits'
 import { createRenderer, startListPreparation } from '../../src/react-runtime/reconciler'
 import { runWithInput } from '../../src/react-runtime/renderDiagnostics'
@@ -47,6 +54,7 @@ import { counterChain, list, sparseCounter } from './fixtures'
 import { memoryContainer, memoryHost, textContent } from './memory'
 import { createOneRoot } from './one'
 import { createStockRoot } from './stock'
+import type { PeachInstance } from '../../../one-runtime/src/web/react-client'
 import type { HostPreparation, Work } from '../../src/react-runtime/hostContract'
 import type { ComponentRender } from '../../src/react-runtime/renderDiagnostics'
 
@@ -3844,4 +3852,73 @@ describe('same-frame native updates', () => {
     expect(drawn.length).toBeGreaterThan(5)
     expect(drawn.every((values) => values.size === 1)).toBe(true)
   })
+})
+
+describe('a range input with appearance: none', () => {
+  const { __peachCall } = globalThis
+  const layouts = swiftUISchemaLayouts({ components: [] })
+  let sent: number[][] = []
+
+  // the fields of a container record, which follow its kind and their count
+  const fieldsOf = (record: Uint8Array) => {
+    const view = new DataView(record.buffer, record.byteOffset, record.byteLength)
+    return Array.from({ length: view.getUint32(4, true) }, (_field, index) =>
+      view.getFloat64(8 + index * 8, true),
+    )
+  }
+  beforeAll(() => {
+    Object.assign(globalThis, {
+      __peachCall(name: string, ...args: unknown[]) {
+        if (name === 'swiftUIControl') return layouts[String(args[0])]
+        if (name === 'container' && args[2] instanceof Uint8Array)
+          sent.push(fieldsOf(args[2]))
+      },
+    })
+  })
+  afterAll(() => void Object.assign(globalThis, { __peachCall }))
+
+  for (const [platform, configure] of Object.entries({
+    Android: configureAndroidInput,
+    iOS: configureInput,
+  }))
+    test(`leaves its thumb to the page on ${platform} once the thumb has it too`, () => {
+      let appearance: [input: number, thumb: number]
+      const range = {
+        node: 1,
+        container: {
+          core: {
+            computedStyle: () =>
+              styleRecord([
+                {
+                  field: styleField('appearance'),
+                  unit: StyleUnit.number,
+                  value: [...appearance, 0, 0],
+                },
+              ]),
+            configureInput: configure,
+          },
+          surface: 1,
+        },
+        dom: { tag: 'input', props: { type: 'range', value: '40' } },
+      } as unknown as PeachInstance
+      const ignore = () => {}
+      const commit = (...next: typeof appearance) => {
+        appearance = next
+        sent = []
+        commitDOMInput(range, ignore, ignore, ignore, ignore, () => false)
+        return sent
+      }
+      const changes = (from: number[], to: number[]) =>
+        to.flatMap((field, index) =>
+          Object.is(field, from[index]) ? [] : [[from[index], field]],
+        )
+      const [slider] = commit(0, 0)
+      const [trackless] = commit(1, 0)
+      const [bare] = commit(1, 1)
+      expect(slider).toContain(40)
+      expect(changes(slider!, trackless!)).toEqual([[0, 1]])
+      expect(changes(trackless!, bare!)).toEqual([[0, 1]])
+      expect(commit(1, 1)).toEqual([])
+      expect(commit(1, 0)).toEqual([trackless!])
+    })
 })

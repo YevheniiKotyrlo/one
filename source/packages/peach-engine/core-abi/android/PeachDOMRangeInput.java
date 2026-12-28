@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.view.MotionEvent;
@@ -19,7 +20,7 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
 
   private final BooleanSupplier canStartTouch;
   private final BiConsumer<String, String> emit;
-  private final Drawable track = getProgressDrawable();
+  private final Drawable track = getProgressDrawable(), thumb = getThumb();
   private int revision = -1, eventCount;
   private double value, min, unit;
 
@@ -28,7 +29,7 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
     final double value, min, max, step;
     final String label, valueText;
     final Integer tint;
-    final boolean hidesTrack, disabled;
+    final boolean hidesTrack, hidesThumb, disabled;
 
     Props(PeachContainerRecord record) {
       revision = (int) record.number();
@@ -41,6 +42,7 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
       valueText = record.string("");
       tint = record.color();
       hidesTrack = record.flag();
+      hidesThumb = record.flag();
       disabled = record.flag();
     }
   }
@@ -69,10 +71,20 @@ final class PeachDOMRangeInput extends SeekBar implements SeekBar.OnSeekBarChang
     if (progress instanceof LayerDrawable)
       progress = ((LayerDrawable) progress).findDrawableByLayerId(android.R.id.progress);
     PeachMount.tint(progress, next.tint);
-    PeachMount.tint(getThumb(), next.tint);
+    PeachMount.tint(thumb, next.tint);
     if (next.hidesTrack != (getProgressDrawable() != track))
       setProgressDrawable(next.hidesTrack ? new ColorDrawable(Color.TRANSPARENT) : track);
+    if (next.hidesThumb != (getThumb() != thumb)) showThumb(!next.hidesThumb);
     setEnabled(!next.disabled);
+  }
+
+  // a clear thumb of the same size keeps a finger on the same values
+  private void showThumb(boolean shows) {
+    GradientDrawable clear = new GradientDrawable();
+    clear.setSize(thumb.getIntrinsicWidth(), thumb.getIntrinsicHeight());
+    final int offset = getThumbOffset();
+    setThumb(shows ? thumb : clear);
+    setThumbOffset(offset);
   }
 
   @Override public boolean dispatchTouchEvent(MotionEvent event) {

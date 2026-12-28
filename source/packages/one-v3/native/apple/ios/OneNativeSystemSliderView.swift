@@ -32,7 +32,7 @@ import UIKit
   public func configure(
     _ value: Double, acknowledgedEvent: Int, revision: Int, minimum: Double, maximum: Double,
     step: Double, ticks: Bool, label: String, hint: String, disabled: Bool, tint: UIColor?,
-    hidesTrack: Bool
+    hidesTrack: Bool, hidesThumb: Bool
   ) {
     if let next = controlled.applying(value, acknowledged: acknowledgedEvent, revision: revision) {
       controlled = next
@@ -48,6 +48,7 @@ import UIKit
     let filled = hidesTrack ? .clear : tint, empty = hidesTrack ? UIColor.clear : nil
     if control.minimumTrackTintColor != filled { control.minimumTrackTintColor = filled }
     if control.maximumTrackTintColor != empty { control.maximumTrackTintColor = empty }
+    control.hidesThumb = hidesThumb
     control.accessibilityLabel = label
     control.accessibilityHint = hint.isEmpty ? nil : hint
     updateValue()
@@ -116,6 +117,14 @@ import UIKit
 
 private final class SystemSlider: UISlider {
   var adjustStep: ((Double) -> Void)?
+  var hidesThumb = false {
+    didSet {
+      guard hidesThumb != oldValue else { return }
+      // a clear thumb of the same size keeps a finger on the same values
+      let size = thumbRect(forBounds: bounds, trackRect: trackRect(forBounds: bounds), value: value).size
+      setThumbImage(hidesThumb ? UIGraphicsImageRenderer(size: size).image { _ in } : nil, for: .normal)
+    }
+  }
   override func accessibilityIncrement() { if isEnabled { adjustStep?(1) } }
   override func accessibilityDecrement() { if isEnabled { adjustStep?(-1) } }
 }
