@@ -9,6 +9,7 @@ import android.graphics.drawable.Animatable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.net.http.HttpResponseCache;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
@@ -21,6 +22,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -31,13 +33,21 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 final class PeachImageLoader {
+  // as many as chromium asks one host for at once
+  private static final int DOWNLOADS = 6;
+  // the size of the ios session's
+  private static final long KEPT_RESPONSES = 50 * 1024 * 1024;
+
   interface Listener {
     void finish(int request, int width, int height, String error);
   }
@@ -46,6 +56,10 @@ final class PeachImageLoader {
 
   private interface Decode<T> {
     T run(InputStream input) throws IOException;
+  }
+
+  private interface Work<T> {
+    T run() throws IOException;
   }
 
   // data urls can be megabytes. sample the hash but compare every byte on a hit.
@@ -132,7 +146,9 @@ final class PeachImageLoader {
   private final Resources resources;
   private final Listener listener;
   private final Handler main = new Handler(Looper.getMainLooper());
-  private final ExecutorService executor = Executors.newFixedThreadPool(2);
+  private final ExecutorService executor = threads();
+  // a decode fills a core and holds a bitmap, so fewer run than downloads wait
+  private final Semaphore decodes = new Semaphore(2);
   private final SparseArray<Cancellation> pending = new SparseArray<>();
   private final SparseArray<Cancellation> resourceLoads = new SparseArray<>();
   private final HashMap<Address, Load> loading = new HashMap<>();
@@ -150,6 +166,26 @@ final class PeachImageLoader {
     this.context = context.getApplicationContext();
     resources = context.getResources();
     this.listener = listener;
+  }
+
+  private static ExecutorService threads() {
+    ThreadPoolExecutor threads =
+        new ThreadPoolExecutor(DOWNLOADS, DOWNLOADS, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    threads.allowCoreThreadTimeOut(true);
+    return threads;
+  }
+
+  private <T> T decoding(Work<T> work) throws IOException {
+    try {
+      decodes.acquire();
+    } catch (InterruptedException cancelled) {
+      throw new InterruptedIOException();
+    }
+    try {
+      return work.run();
+    } finally {
+      decodes.release();
+    }
   }
 
   boolean isCached(Address address) {
@@ -177,7 +213,8 @@ final class PeachImageLoader {
         LoadedPicture image;
         try {
           String source = address.toString();
-          image = pictureOrSvg(imageBytes(source, new JSONObject()), source);
+          byte[] encoded = imageBytes(source, new JSONObject());
+          image = decoding(() -> pictureOrSvg(encoded, source));
         } catch (IOException | IllegalArgumentException | SecurityException error) {
           image = null;
         }
@@ -277,7 +314,7 @@ final class PeachImageLoader {
     }
     executor.execute(() -> {
       try {
-        Drawable drawable = ImageDecoder.decodeDrawable(picture.source);
+        Drawable drawable = decoding(() -> ImageDecoder.decodeDrawable(picture.source));
         main.post(() -> {
           if (!closed) display.accept(drawable);
         });
@@ -302,9 +339,14 @@ final class PeachImageLoader {
     executor.execute(() -> {
       Bitmap bitmap;
       try {
-        bitmap = Bitmap.createBitmap(Math.max(1, (int) Math.ceil(width * scale)),
-            Math.max(1, (int) Math.ceil(height * scale)), Bitmap.Config.ARGB_8888);
-        if (PeachVector.rasterSvg(svg, bitmap, width, height) < 0) return;
+        bitmap = decoding(() -> {
+          Bitmap drawn = Bitmap.createBitmap(Math.max(1, (int) Math.ceil(width * scale)),
+              Math.max(1, (int) Math.ceil(height * scale)), Bitmap.Config.ARGB_8888);
+          return PeachVector.rasterSvg(svg, drawn, width, height) < 0 ? null : drawn;
+        });
+        if (bitmap == null) return;
+      } catch (IOException cancelled) {
+        return;
       } finally {
         PeachVector.releaseSvg(svg);
       }
@@ -358,7 +400,10 @@ final class PeachImageLoader {
                 BitmapFactory.decodeStream(stream, null, options);
                 return null;
               });
-          if (bytes != null) bounds(bytes, options);
+          if (bytes != null) decoding(() -> {
+            bounds(bytes, options);
+            return null;
+          });
         } catch (IOException | IllegalArgumentException | SecurityException error) {
           options.outWidth = options.outHeight = 0;
         }
@@ -432,6 +477,7 @@ final class PeachImageLoader {
   private <T> T decode(Uri uri, JSONObject headers, Decode<T> decoder) throws IOException {
     String scheme = uri.getScheme();
     if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+      keepResponses(context);
       URL initial = new URL(uri.toString());
       URL current = initial;
       for (int hop = 0; hop <= 5; hop++) {
@@ -486,6 +532,16 @@ final class PeachImageLoader {
       }
     }
     throw new IOException("Unsupported Android image source");
+  }
+
+  // a response stays on disk for as long as its headers let it, as on ios and in a browser
+  private static synchronized void keepResponses(Context context) {
+    if (HttpResponseCache.getInstalled() != null) return;
+    try {
+      HttpResponseCache.install(new File(context.getCacheDir(), "http"), KEPT_RESPONSES);
+    } catch (IOException unavailable) {
+      // the images still load, each from its server
+    }
   }
 
   private static LoadedPicture picture(byte[] encoded) throws IOException {
